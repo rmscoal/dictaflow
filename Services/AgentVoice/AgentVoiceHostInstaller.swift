@@ -503,12 +503,17 @@ enum AgentVoiceHostInstaller {
         throw AgentVoiceHostMigration.Failure.manual
     }
 
-    // Match the CLI executable or Node's Claude Code entry point, not a
-    // trailing argument such as the voice helper's "--host claude".
+    // pgrep joins arguments with spaces. Allow spaces inside an absolute
+    // directory path without crossing into a separate flag or absolute path.
+    private static let claudeProcessDirectory =
+        #"(/[^[:space:]]*([[:blank:]]+[^/[:space:]-][^[:space:]]*)*/|[^[:space:]]*/)"#
+
+    // Anchor at the executable and, for Node, allow common options that take
+    // a separate value before the Claude Code entry point.
     static let claudeProcessPattern =
-        #"^([^[:space:]]*/)?(claude|claude-code)([[:space:]]|$)|"#
-        + #"^[^[:space:]]*/claude/versions/[^[:space:]]+([[:space:]]|$)|"#
-        + #"^([^[:space:]]*/)?node([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^[:space:]]*/(@anthropic-ai/claude-code/cli\.js|\.bin/claude)([[:space:]]|$)"#
+        #"^\#(claudeProcessDirectory)?(claude|claude-code|claude/versions/[^[:space:]]+)([[:space:]]|$)|"#
+        + #"^\#(claudeProcessDirectory)?node([[:space:]]+-[^[:space:]]+|[[:space:]]+(-r|--require|--import|--(experimental-)?loader|--env-file(-if-exists)?|(-C|--conditions))[[:space:]]+[^[:space:]]+)*"#
+        + #"[[:space:]]+\#(claudeProcessDirectory)(@anthropic-ai/claude-code/cli\.js|\.bin/claude)([[:space:]]|$)"#
 
     // MARK: - Verification helpers
 
@@ -730,6 +735,8 @@ enum AgentVoiceHostInstaller {
     private static func migratedHooks(root: [String: Any], host: Host, executable: String,
                                       ownsPath: (String) -> Bool) throws -> [String: Any] {
         let aliases = [legacyAlias, serverAlias]
+        // Claude accepts regex matchers such as "mcp__dictaflow.*".
+        let matcherSuffix = host == .claudeCode ? #"(__|_?([^a-zA-Z0-9_-]|$))"# : "__"
         var updated = root
         if let existing = root["hooks"] {
             guard let hooks = existing as? [String: Any] else { throw AgentVoiceHostMigration.Failure.unownedHook }
@@ -738,7 +745,9 @@ enum AgentVoiceHostInstaller {
                 for group in groups {
                     guard let handlers = group["hooks"] as? [[String: Any]] else { throw AgentVoiceHostMigration.Failure.unownedHook }
                     let matcher = group["matcher"] as? String
-                    let reservedMatcher = aliases.contains { matcher?.contains("mcp__\($0)__") == true }
+                    let reservedMatcher = aliases.contains {
+                        matcher?.range(of: "mcp__\($0)\(matcherSuffix)", options: .regularExpression) != nil
+                    }
                     for handler in handlers where isDictaFlowHook(handler) || reservedMatcher {
                         var candidate = handler
                         if let status = candidate.removeValue(forKey: "statusMessage"),

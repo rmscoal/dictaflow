@@ -336,6 +336,13 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
             "ask": ["mcp__dictaflow__inspect"]
         ]
         originalSettings["theme"] = "dark"
+        let unrelatedHook = [
+            "matcher": "mcp__dictaflow_other.*",
+            "hooks": [["type": "command", "command": "/bin/true"]]
+        ] as [String: Any]
+        var hookGroups = try XCTUnwrap(originalSettings["hooks"] as? [String: [[String: Any]]])
+        hookGroups["PreToolUse", default: []].append(unrelatedHook)
+        originalSettings["hooks"] = hookGroups
         try JSONSerialization.data(withJSONObject: originalSettings).write(to: settings)
         let runner = StubRunner(handlers: [{ _, args in
             args == ["--version"] ? .init(exitCode: 0, stdout: "2.1.118 (Claude Code)", stderr: "") : nil
@@ -365,6 +372,8 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
         let data = try Data(contentsOf: settings)
         let updatedSettings = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(updatedSettings["theme"] as? String, "dark")
+        let preToolUse = (updatedSettings["hooks"] as? [String: [[String: Any]]])?["PreToolUse"]
+        XCTAssertTrue(preToolUse?.contains { NSDictionary(dictionary: $0).isEqual(to: unrelatedHook) } == true)
         XCTAssertEqual(updatedSettings["permissions"] as? [String: [String]], [
             "allow": ["mcp__omdo", "Bash(git status)"],
             "deny": ["mcp__omdo__play", "mcp__dictaflow_other"],
@@ -410,7 +419,6 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
         let settings = AgentVoiceHostInstaller.claudeSettingsURL(homeDirectoryURL: home)
         try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: ["mcpServers": ["dictaflow": ["command": executable]]])
-        try data.write(to: registry)
         let runner = StubRunner(handlers: [{ _, args in
             switch args {
             case ["--version"]: return .init(exitCode: 0, stdout: "2.1.118 (Claude Code)", stderr: "")
@@ -422,15 +430,28 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
             "{",
             #"{"disableAllHooks":true}"#,
             #"{"permissions":{"deny":"mcp__dictaflow"}}"#,
+            #"{"hooks":{"PreToolUse":[{"matcher":"mcp__dictaflow.*","hooks":[{"type":"command","command":"/bin/true"}]}]}}"#,
+            #"{"hooks":{"PostToolUse":[{"matcher":"^mcp__omdo$","hooks":[{"type":"command","command":"/bin/true"}]}]}}"#,
             #"{"hooks":{"Stop":[{"hooks":[{"type":"mcp_tool","server":"dictaflow","tool":"custom"}]}]}}"#
         ] {
             let settingsData = Data(invalidSettings.utf8)
+            try data.write(to: registry)
             try settingsData.write(to: settings)
             let state = await AgentVoiceHostInstaller.refreshState(
                 host: .claudeCode, executable: executable, appID: "com.dictaflow.dev", installationID: installation,
                 runner: runner, homeDirectoryURL: home, cliDiscovery: { _ in "/bin/claude" })
             XCTAssertEqual(state.status, .migrationRequired)
             XCTAssertFalse(state.canUpdateClaudeProfile)
+            do {
+                _ = try await AgentVoiceHostInstaller.setUp(
+                    host: .claudeCode, executable: executable, appID: "com.dictaflow.dev", installationID: installation,
+                    agentVoiceEnabled: true, runner: runner, homeDirectoryURL: home,
+                    cliDiscovery: { _ in "/bin/claude" }, hostIdle: { true })
+                XCTFail("Expected setup to refuse the settings: \(invalidSettings)")
+            } catch AgentVoiceHostMigration.Failure.unownedHook {
+            } catch AgentVoiceHostMigration.Failure.manual {
+            } catch AgentVoiceHostInstaller.InstallerError.invalidSettings {
+            }
             XCTAssertEqual(try Data(contentsOf: registry), data)
             XCTAssertEqual(try Data(contentsOf: settings), settingsData)
         }
@@ -444,12 +465,17 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
         XCTAssertTrue(matches("claude --continue"))
         XCTAssertTrue(matches("/opt/homebrew/bin/claude --resume"))
         XCTAssertTrue(matches("/home/fixture/.local/share/claude/versions/2.1.301"))
+        XCTAssertTrue(matches("/Volumes/External SSD/claude/versions/2.1.301"))
+        XCTAssertTrue(matches("/Volumes/External SSD/bin/claude --resume"))
         XCTAssertTrue(matches("/usr/bin/node /opt/node_modules/@anthropic-ai/claude-code/cli.js -p"))
         XCTAssertTrue(matches("node --no-warnings /opt/node_modules/.bin/claude"))
+        XCTAssertTrue(matches("node --require /tmp/preload.cjs /opt/node_modules/@anthropic-ai/claude-code/cli.js"))
+        XCTAssertTrue(matches("node --no-warnings -r /tmp/preload.cjs /Volumes/External SSD/node_modules/.bin/claude"))
         XCTAssertFalse(matches("/Applications/Claude.app/Contents/MacOS/Claude"))
         XCTAssertFalse(matches("/Applications/Omdo.app/Contents/MacOS/dictaflow-mcp --host claude"))
         XCTAssertFalse(matches("/usr/bin/vim /tmp/claude"))
         XCTAssertFalse(matches("node test.js /opt/node_modules/@anthropic-ai/claude-code/cli.js"))
+        XCTAssertFalse(matches("node --require /tmp/preload.cjs test.js /opt/node_modules/@anthropic-ai/claude-code/cli.js"))
     }
 
     func testSetUpFailsWhenHelperIsMissing() async {
