@@ -336,6 +336,11 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
             "ask": ["mcp__dictaflow__inspect"]
         ]
         originalSettings["theme"] = "dark"
+        let unrelatedPolicies = [
+            ["serverName": "another"],
+            ["serverCommand": ["/bin/echo"]]
+        ] as [[String: Any]]
+        originalSettings["deniedMcpServers"] = unrelatedPolicies
         let unrelatedHook = [
             "matcher": "mcp__dictaflow_other.*",
             "hooks": [["type": "command", "command": "/bin/true"]]
@@ -372,6 +377,8 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
         let data = try Data(contentsOf: settings)
         let updatedSettings = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertEqual(updatedSettings["theme"] as? String, "dark")
+        let updatedPolicies = try XCTUnwrap(updatedSettings["deniedMcpServers"] as? [[String: Any]])
+        XCTAssertEqual(NSArray(array: updatedPolicies), NSArray(array: unrelatedPolicies))
         let preToolUse = (updatedSettings["hooks"] as? [String: [[String: Any]]])?["PreToolUse"]
         XCTAssertTrue(preToolUse?.contains { NSDictionary(dictionary: $0).isEqual(to: unrelatedHook) } == true)
         XCTAssertEqual(updatedSettings["permissions"] as? [String: [String]], [
@@ -453,6 +460,49 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
             } catch AgentVoiceHostInstaller.InstallerError.invalidSettings {
             }
             XCTAssertEqual(try Data(contentsOf: registry), data)
+            XCTAssertEqual(try Data(contentsOf: settings), settingsData)
+        }
+    }
+
+    func testClaudeOffersManualSetupWhenServerPolicyCouldChange() async throws {
+        let home = try makeHome()
+        let executable = try makeExecutable()
+        let registry = home.appendingPathComponent(".claude.json")
+        let settings = AgentVoiceHostInstaller.claudeSettingsURL(homeDirectoryURL: home)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let previousArgs = ["--old"]
+        let runner = StubRunner(handlers: [{ _, args in
+            args == ["--version"] ? .init(exitCode: 0, stdout: "2.1.118 (Claude Code)", stderr: "") : nil
+        }])
+        let cases: [(alias: String, list: String, rule: [String: Any])] = [
+            ("dictaflow", "deniedMcpServers", ["serverName": "dictaflow"]),
+            ("dictaflow", "allowedMcpServers", ["serverName": "dictaflow"]),
+            ("dictaflow", "allowedMcpServers", ["serverName": "omdo"]),
+            ("dictaflow", "deniedMcpServers", ["serverCommand": [executable] + previousArgs]),
+            ("dictaflow", "allowedMcpServers", ["serverCommand": [executable] + arguments(host: .claudeCode)]),
+            ("omdo", "allowedMcpServers", ["serverCommand": [executable] + previousArgs]),
+            ("omdo", "deniedMcpServers", ["serverCommand": ["${OMDO_HELPER}"] + previousArgs])
+        ]
+        for (index, fixture) in cases.enumerated() {
+            let registryData = try JSONSerialization.data(withJSONObject: [
+                "mcpServers": [fixture.alias: ["command": executable, "args": previousArgs]]
+            ])
+            let settingsData = try JSONSerialization.data(withJSONObject: [fixture.list: [fixture.rule]])
+            try registryData.write(to: registry)
+            try settingsData.write(to: settings)
+            let state = await AgentVoiceHostInstaller.refreshState(
+                host: .claudeCode, executable: executable, appID: "com.dictaflow.dev", installationID: installation,
+                runner: runner, homeDirectoryURL: home, cliDiscovery: { _ in "/bin/claude" })
+            XCTAssertFalse(state.canUpdateClaudeProfile, "Policy fixture \(index)")
+            do {
+                _ = try await AgentVoiceHostInstaller.setUp(
+                    host: .claudeCode, executable: executable, appID: "com.dictaflow.dev", installationID: installation,
+                    agentVoiceEnabled: true, runner: runner, homeDirectoryURL: home,
+                    cliDiscovery: { _ in "/bin/claude" }, hostIdle: { true })
+                XCTFail("Expected setup to refuse policy fixture \(index)")
+            } catch AgentVoiceHostMigration.Failure.manual {
+            }
+            XCTAssertEqual(try Data(contentsOf: registry), registryData)
             XCTAssertEqual(try Data(contentsOf: settings), settingsData)
         }
     }

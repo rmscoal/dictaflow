@@ -621,6 +621,13 @@ enum AgentVoiceHostInstaller {
         try await migration.apply(executable: executable, arguments: arguments) {
             try prepareClaudeUpdate(migration, executable: executable, arguments: arguments, ownsPath: ownsPath).changes
         } verify: { changes, _ in
+            if migration.hasPendingUpdate {
+                let original = try configurationObject(changes[0].original, path: config.path)
+                let (previousName, previousEntry) = try claudeOwnedEntry(in: original, ownsPath: ownsPath)
+                let settings = try configurationObject(changes[1].original, path: changes[1].url.path)
+                try checkClaudeServerPolicies(settings, previousName: previousName, previousEntry: previousEntry,
+                                              command: [executable] + arguments)
+            }
             let candidate = try configurationObject(changes[0].candidate, path: config.path)
             let (alias, entry) = try claudeOwnedEntry(in: candidate, ownsPath: { $0 == executable })
             guard alias == serverAlias, (entry["args"] as? [String]) == arguments,
@@ -653,6 +660,8 @@ enum AgentVoiceHostInstaller {
 
         let originalHooks = try AgentVoiceHostMigration.read(hooks)
         let settings = try configurationObject(originalHooks, path: hooks.path)
+        try checkClaudeServerPolicies(settings, previousName: alias, previousEntry: existing,
+                                      command: [executable] + arguments)
         guard (settings["disableAllHooks"] as? Bool) != true else {
             throw AgentVoiceHostMigration.Failure.manual
         }
@@ -665,6 +674,34 @@ enum AgentVoiceHostInstaller {
             try AgentVoiceHostMigration.change(at: hooks, original: originalHooks, candidate: encodeJSON(updated))
         ]
         return (alias, changes)
+    }
+
+    private static func checkClaudeServerPolicies(_ settings: [String: Any], previousName: String,
+                                                  previousEntry: [String: Any], command: [String]) throws {
+        let previousArguments = previousEntry["args"] == nil ? [] : previousEntry["args"] as? [String]
+        let previousCommand = previousArguments.flatMap { arguments in
+            (previousEntry["command"] as? String).map { [$0] + arguments }
+        }
+        for key in ["allowedMcpServers", "deniedMcpServers"] {
+            guard let value = settings[key] else { continue }
+            guard let rules = value as? [[String: Any]] else { throw AgentVoiceHostMigration.Failure.manual }
+            for rule in rules {
+                if previousName != serverAlias, let name = rule["serverName"] as? String,
+                   name == previousName || name == serverAlias {
+                    throw AgentVoiceHostMigration.Failure.manual
+                }
+                guard let value = rule["serverCommand"] else { continue }
+                guard let policyCommand = value as? [String], let previousCommand else {
+                    throw AgentVoiceHostMigration.Failure.manual
+                }
+                guard previousCommand != command else { continue }
+                // Claude can expand variables from a different environment.
+                if policyCommand == previousCommand || policyCommand == command ||
+                    [policyCommand, previousCommand, command].joined().contains(where: { $0.contains("${") }) {
+                    throw AgentVoiceHostMigration.Failure.manual
+                }
+            }
+        }
     }
 
     private static func renameClaudePolicies(registry: inout [String: Any], settings: inout [String: Any]) throws {
