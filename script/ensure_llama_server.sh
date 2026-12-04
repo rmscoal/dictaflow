@@ -6,103 +6,80 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-DESTINATION_DIR="$1"
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-
-LLAMA_CPP_VERSION="${LLAMA_CPP_VERSION:-b9627}"
-LLAMA_CPP_ARCH="${LLAMA_CPP_ARCH:-$(uname -m)}"
-
-case "$LLAMA_CPP_ARCH" in
-  arm64)
-    ASSET_ARCH="arm64"
-    ARCHIVE_SHA256="30461fcf06eca9249af69247704f48640987a159412b2c77aa02acbd4e2c1351"
-    ;;
-  x86_64)
-    ASSET_ARCH="x64"
-    ARCHIVE_SHA256="99b3e71c47d4bdce09687d7b96db74417038fc9b89f074d093a073179fcfb187"
-    ;;
+DESTINATION_DIR="${1%/}"
+case "$DESTINATION_DIR" in
+  *.app/Contents/MacOS) ;;
   *)
-    echo "error: unsupported llama.cpp macOS architecture: $LLAMA_CPP_ARCH" >&2
-    exit 1
+    echo "error: expected an app bundle's Contents/MacOS directory" >&2
+    exit 2
     ;;
 esac
 
-ARCHIVE_NAME="llama-${LLAMA_CPP_VERSION}-bin-macos-${ASSET_ARCH}.tar.gz"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+LLAMA_CPP_VERSION="b11960"
+ARCHIVE_SHA256="58e5a5e1d7c2bf66cedd9c29e0323f3e570660a70a1e2156d32eed08f4cc1e3c"
+ARCHIVE_NAME="llama-${LLAMA_CPP_VERSION}-bin-macos-arm64.tar.gz"
 DOWNLOAD_URL="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_CPP_VERSION}/${ARCHIVE_NAME}"
-CACHE_DIR="$ROOT_DIR/.build/llama.cpp/${LLAMA_CPP_VERSION}/${ASSET_ARCH}"
+CACHE_DIR="$ROOT_DIR/.build/llama.cpp/${LLAMA_CPP_VERSION}/arm64"
 ARCHIVE_PATH="$CACHE_DIR/$ARCHIVE_NAME"
-EXTRACT_DIR="$CACHE_DIR/extracted"
-RUNTIME_CACHE_DIR="$CACHE_DIR/runtime"
-DESTINATION_PATH="$DESTINATION_DIR/llama-server"
-CONTENTS_DIR="$(dirname "$DESTINATION_DIR")"
-THIRD_PARTY_DIR="$CONTENTS_DIR/Resources/ThirdParty"
+THIRD_PARTY_DIR="$(dirname "$DESTINATION_DIR")/Resources/ThirdParty"
 
-mkdir -p "$CACHE_DIR" "$DESTINATION_DIR"
+verify_archive() {
+  printf '%s  %s\n' "$ARCHIVE_SHA256" "$1" | shasum -a 256 --check
+}
 
-if [ ! -f "$ARCHIVE_PATH" ]; then
+mkdir -p "$CACHE_DIR"
+WORK_DIR="$(mktemp -d "$CACHE_DIR/stage.XXXXXXXX")"
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+if ! [ -f "$ARCHIVE_PATH" ] || ! verify_archive "$ARCHIVE_PATH"; then
   echo "Downloading $DOWNLOAD_URL"
-  curl --fail --location --retry 3 --output "$ARCHIVE_PATH" "$DOWNLOAD_URL"
+  curl --fail --location --retry 3 --output "$WORK_DIR/$ARCHIVE_NAME" "$DOWNLOAD_URL"
+  verify_archive "$WORK_DIR/$ARCHIVE_NAME"
+  mv -f "$WORK_DIR/$ARCHIVE_NAME" "$ARCHIVE_PATH"
 fi
 
-printf "%s  %s\n" "$ARCHIVE_SHA256" "$ARCHIVE_PATH" | shasum -a 256 --check
+tar -xzf "$ARCHIVE_PATH" -C "$WORK_DIR"
+SOURCE_DIR="$WORK_DIR/llama-$LLAMA_CPP_VERSION"
+runtime_files=(
+  "$SOURCE_DIR/llama-server"
+  "$SOURCE_DIR"/libggml*.dylib
+  "$SOURCE_DIR"/libllama.*.dylib
+  "$SOURCE_DIR/libllama.dylib"
+  "$SOURCE_DIR"/libllama-common*.dylib
+  "$SOURCE_DIR/libllama-server-impl.dylib"
+  "$SOURCE_DIR"/libmtmd*.dylib
+)
 
-rm -rf "$EXTRACT_DIR" "$RUNTIME_CACHE_DIR"
-mkdir -p "$EXTRACT_DIR" "$RUNTIME_CACHE_DIR"
-tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
-
-EXTRACTED_RUNTIME="$(find "$EXTRACT_DIR" -type f -name llama-server | head -1)"
-if [ -z "$EXTRACTED_RUNTIME" ]; then
-  echo "error: llama-server not found in $ARCHIVE_NAME" >&2
-  exit 1
-fi
-
-EXTRACTED_RUNTIME_DIR="$(dirname "$EXTRACTED_RUNTIME")"
-
-cp -p "$EXTRACTED_RUNTIME" "$RUNTIME_CACHE_DIR/llama-server"
-chmod 755 "$RUNTIME_CACHE_DIR/llama-server"
-
-for dylib in "$EXTRACTED_RUNTIME_DIR"/*.dylib; do
-  [ -e "$dylib" ] || continue
-  cp -pR "$dylib" "$RUNTIME_CACHE_DIR/$(basename "$dylib")"
+test -x "$SOURCE_DIR/llama-server"
+test -f "$SOURCE_DIR/LICENSE"
+for runtime_file in "${runtime_files[@]}"; do
+  test -f "$runtime_file"
 done
 
-if [ -f "$EXTRACTED_RUNTIME_DIR/LICENSE" ]; then
-  cp -p "$EXTRACTED_RUNTIME_DIR/LICENSE" "$RUNTIME_CACHE_DIR/LICENSE"
-fi
+mkdir -p "$DESTINATION_DIR" "$THIRD_PARTY_DIR"
+rm -rf "$DESTINATION_DIR/AudioRuntime"
+rm -f "$DESTINATION_DIR/llama-server" "$DESTINATION_DIR/LICENSE" \
+  "$DESTINATION_DIR"/libggml*.dylib "$DESTINATION_DIR"/libllama*.dylib "$DESTINATION_DIR"/libmtmd*.dylib
+cp -pR "${runtime_files[@]}" "$DESTINATION_DIR/"
+install -m 644 "$SOURCE_DIR/LICENSE" "$THIRD_PARTY_DIR/llama.cpp-LICENSE"
 
-rm -f "$DESTINATION_PATH"
-rm -f "$DESTINATION_DIR/LICENSE"
-rm -f "$DESTINATION_DIR"/libggml*.dylib
-rm -f "$DESTINATION_DIR"/libllama*.dylib
-rm -f "$DESTINATION_DIR"/libmtmd*.dylib
-
-cp -p "$RUNTIME_CACHE_DIR/llama-server" "$DESTINATION_PATH"
-for dylib in "$RUNTIME_CACHE_DIR"/*.dylib; do
-  [ -e "$dylib" ] || continue
-  cp -pR "$dylib" "$DESTINATION_DIR/$(basename "$dylib")"
-done
-chmod 755 "$DESTINATION_PATH"
-
-if [ -f "$RUNTIME_CACHE_DIR/LICENSE" ]; then
-  mkdir -p "$THIRD_PARTY_DIR"
-  cp -p "$RUNTIME_CACHE_DIR/LICENSE" "$THIRD_PARTY_DIR/llama.cpp-LICENSE"
-fi
-
-SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-${CODE_SIGN_IDENTITY:-}}"
-if [ -n "$SIGN_IDENTITY" ] && [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
+SIGN_IDENTITY="${EXPANDED_CODE_SIGN_IDENTITY:-${CODE_SIGN_IDENTITY:--}}"
+if [ "${CODE_SIGNING_ALLOWED:-YES}" != "NO" ]; then
   SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
   if [ "$SIGN_IDENTITY" != "-" ]; then
     SIGN_ARGS+=(--options runtime)
-    if [ "${CONFIGURATION:-Release}" = Release ]; then SIGN_ARGS+=(--timestamp); else SIGN_ARGS+=(--timestamp=none); fi
+    if [ "${CONFIGURATION:-Debug}" = Release ]; then
+      SIGN_ARGS+=(--timestamp)
+    else
+      SIGN_ARGS+=(--timestamp=none)
+    fi
   fi
 
-  # Sign only files owned by this runtime. Xcode signs the app's own debug dylib.
-  for runtime_file in "$RUNTIME_CACHE_DIR"/*.dylib "$RUNTIME_CACHE_DIR/llama-server"; do
-    [ -e "$runtime_file" ] || continue
-    destination_file="$DESTINATION_DIR/$(basename "$runtime_file")"
-    [ ! -L "$destination_file" ] || continue
-    codesign "${SIGN_ARGS[@]}" "$destination_file"
+  for runtime_file in "${runtime_files[@]}"; do
+    [ ! -L "$runtime_file" ] || continue
+    codesign "${SIGN_ARGS[@]}" "$DESTINATION_DIR/$(basename "$runtime_file")"
   done
 fi
 
-echo "Bundled llama-server at $DESTINATION_PATH"
+echo "Bundled llama-server $LLAMA_CPP_VERSION at $DESTINATION_DIR/llama-server"

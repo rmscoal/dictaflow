@@ -187,7 +187,7 @@ final class AgentVoiceCoordinator: ObservableObject {
         appID = appIdentity ?? (Bundle.main.bundleIdentifier == "com.dictaflow" ? "com.dictaflow" : "com.dictaflow.dev")
         assets = LiquidAssets(directory: supportDirectory.appendingPathComponent("Models/Liquid/\(LiquidAssets.revision)"))
         self.modelDownloader = modelDownloader ?? assets
-        self.runtime = runtime ?? LiquidRuntime(executable: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/AudioRuntime/llama-server"), assets: assets)
+        self.runtime = runtime ?? LiquidRuntime(executable: Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/llama-server"), assets: assets)
         let installation = defaults.string(forKey: "agentVoice.installationID").flatMap(UUID.init(uuidString:)) ?? UUID()
         installationID = installation; defaults.set(installation.uuidString, forKey: "agentVoice.installationID")
         isEnabled = defaults.bool(forKey: "agentVoice.enabled")

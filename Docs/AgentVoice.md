@@ -198,13 +198,13 @@ The evidence below predates automatic playback and is retained as historical run
 - `LFM3-Audio-2B-Q4_K_M.gguf`, 1,099,626,016 bytes, SHA-256 `9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2`.
 - `mmproj-LFM3-Audio-2B-Q8_0.gguf`, 303,811,840 bytes, SHA-256 `2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365`.
 - llama.cpp `b11960`, commit `8642541b255bfb5dc39cd351a178be09013a55d6`; arm64 archive SHA-256 `58e5a5e1d7c2bf66cedd9c29e0323f3e570660a70a1e2156d32eed08f4cc1e3c`.
-- Refinement stays on `b9627`; audio runtime/dylibs are isolated in `Contents/MacOS/AudioRuntime`.
+- Refinement and Liquid share the bundled executable and libraries in `Contents/MacOS`. Each worker starts its own process with its own models, arguments, loopback port, and shutdown behavior. Both app targets stage the arm64 runtime through `script/ensure_llama_server.sh`.
 - MCP Swift SDK `0.12.1`; `0.11.0` failed Swift 6.3.1 concurrency compilation. GRDB remains `7.11.1`.
 - `AgentVoiceMCP/InitializationCompatibilityTransport` ignores unsupported non-string experimental client capability metadata during initialization, working around [upstream issue #287](https://github.com/modelcontextprotocol/swift-sdk/issues/287). This helper does not implement those extensions. All tool payloads and non-initialization messages pass through unchanged; the official SDK still owns JSON-RPC, validation, transport framing, and server lifecycle. Remove this narrow adapter when a tested upstream release fixes the decoder.
 
 llama-server's [`/tts`](https://github.com/ggml-org/llama.cpp/blob/8642541b255bfb5dc39cd351a178be09013a55d6/tools/server/README.md) performs synthesis without a separate `llama-tts` executable. ASR sends WAV to `/v1/chat/completions` with an ASR instruction. Recorded `.m4a` is decoded to mono 16 kHz WAV. TTS selects language locally and sends the user’s selected voice. Downloads use checksum verification and staged installation. The bundled LFM Open License terms apply to separately downloaded models.
 
-Measured 2026-11-01 on M2 Pro, 16 GB, macOS 26.6.2, Xcode 26.4.1 / Swift 6.3.1:
+Measured 2026-11-01 using Liquid on `b11960` and refinement on `b9627`, on M2 Pro, 16 GB, macOS 26.6.2, Xcode 26.4.1 / Swift 6.3.1:
 
 | Synthetic fixture | TTS including startup | ASR | Cancellation to observed exit |
 | --- | --- | --- | --- |
@@ -217,14 +217,21 @@ The second run benefits from filesystem/driver caches. Combined sampled RSS was 
 
 ```sh
 swift test --package-path Packages/AgentVoice
-bash script/ensure_audio_runtime.sh .build/liquid-runtime/bin
-swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures"
 xcodebuild -project DictaFlow.xcodeproj -scheme "DictaFlow Dev" \
   -configuration Debug -derivedDataPath .build/DerivedData test
+RUNTIME_DIR="$PWD/.build/DerivedData/Build/Products/Debug/Omdo Dev.app/Contents/MacOS"
+swift run --package-path Packages/AgentVoice dictaflow-audio-check \
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures"
 ```
 
-The explicit audio check downloads 1.4 GB of pinned weights, writes a synthetic WAV/report under `.build`, and plays nothing. Unit tests do not download models, request the microphone, insert text, or play sound.
+The audio check reuses or downloads 1.4 GB of checksum-pinned weights, writes a synthetic WAV and report under `.build`, and plays nothing. The report records the bundled server's version and the time from cancelling an in-flight TTS request to observed process exit. Set `RUNTIME_DIR` to the exported Release app's `Contents/MacOS` to check that bundle too.
+
+To run the optional real-model package tests with the verified assets from the audio check:
+
+```sh
+DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 DICTAFLOW_LIQUID_TEST_RUNTIME_DIR="$RUNTIME_DIR" \
+  swift test --package-path Packages/AgentVoice --filter LiquidSpeechIntegrationTests
+```
 
 ### Stage diagnostics
 
@@ -234,14 +241,14 @@ To measure six seeded fresh-process TTS runs with existing verified fixtures, wi
 
 ```sh
 swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures" --tts-benchmark
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures" --tts-benchmark
 ```
 
 To compare a candidate server setting against the production default in randomized paired order:
 
 ```sh
 swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures" \
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures" \
   --tts-benchmark --runs 6 --compare threads10
 ```
 

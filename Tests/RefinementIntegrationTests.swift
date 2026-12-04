@@ -13,19 +13,14 @@ final class RefinementIntegrationTests: XCTestCase {
     func testQwen35TwoB() async throws { try await checkModel(.qwen35TwoB) }
     func testQwen35FourB() async throws { try await checkModel(.qwen35FourB) }
     func testQwen3FourB2507() async throws { try await checkModel(.qwen3FourB2507) }
+    func testQwen3Small() async throws { try await checkModel(.qwen3Small) }
     func testGemma4E2B() async throws { try await checkModel(.gemma4E2B) }
     func testPhi4Mini() async throws { try await checkModel(.phi4Mini) }
 
     func testQwen3FourBPreservesIndonesianIntent() async throws {
         let model = RefinementModelDescriptor.qwen3FourB2507
-        guard FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(model.filename).path) else {
-            throw XCTSkip("Pinned Qwen3 4B weights are not installed for intent-preservation checks")
-        }
-        let downloads = WhisperModelDownloadService(modelsDirectoryURL: fixtures)
-        let verified = await downloads.verifiedRefinementModelURL(for: model)
-        let modelURL = try XCTUnwrap(verified)
-        let runtime = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "llama-server"))
-        let service = LlamaCLITranscriptRefinementService(executableURL: runtime)
+        let modelURL = try await verifiedModel(model)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL())
         let configuration = RefinementConfiguration(isEnabled: true, model: model, mode: .casualMessaging)
         let cases: [(source: String, required: [String], forbidden: [String], questions: Int)] = [
             (
@@ -68,23 +63,83 @@ final class RefinementIntegrationTests: XCTestCase {
         await service.stop()
     }
 
-    private func checkModel(_ model: RefinementModelDescriptor) async throws {
-        guard FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(model.filename).path) else {
+    private func verifiedModel(_ model: RefinementModelDescriptor) async throws -> URL {
+        let required = ProcessInfo.processInfo.environment["DICTAFLOW_REQUIRE_REFINEMENT_FIXTURES"] == "1"
+        if !required, !FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(model.filename).path) {
             throw XCTSkip("Pinned \(model.displayName) weights are not installed")
         }
         let downloads = WhisperModelDownloadService(modelsDirectoryURL: fixtures)
         let verified = await downloads.verifiedRefinementModelURL(for: model)
-        let url = try XCTUnwrap(verified)
-        let runtime = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "llama-server"))
-        let service = LlamaCLITranscriptRefinementService(executableURL: runtime)
+        return try XCTUnwrap(verified, "Missing or invalid fixture: \(model.filename)")
+    }
+
+    private func runtimeURL() throws -> URL {
+        let override = ProcessInfo.processInfo.environment["DICTAFLOW_REFINEMENT_TEST_RUNTIME"]
+        let url = try XCTUnwrap(override.map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.url(forAuxiliaryExecutable: "llama-server"))
+        _ = try XCTUnwrap(FileManager.default.isExecutableFile(atPath: url.path) ? url : nil,
+                          "Invalid executable: \(url.path)")
+        print("Refinement test runtime: \(url.path)")
+        return url
+    }
+
+    private func checkModel(_ model: RefinementModelDescriptor) async throws {
+        let url = try await verifiedModel(model)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL())
+        let clock = ContinuousClock()
         do {
+            let coldStart = clock.now
+            try await service.prepare(modelURL: url)
+            print("Refinement \(model.rawValue) cold: \(coldStart.duration(to: clock.now))")
             for mode in [RefinementMode.smartCleanup, .professionalFormal, .casualMessaging, .technicalEngineering] {
                 let configuration = RefinementConfiguration(isEnabled: true, model: model, mode: mode)
+                let warmStart = clock.now
                 let result = try await service.refine(transcript: "Um please review auth_token and PR 42 by Friday. Jangan ubah API name ya.",
                     whisperTaskMode: .transcribe, modelURL: url, configuration: configuration,
                     promptTemplate: RefinementPromptTemplate.template(for: mode))
+                print("Refinement \(model.rawValue) \(mode.rawValue) warm: \(warmStart.duration(to: clock.now))")
                 XCTAssertTrue(result.refinedText.contains("42"))
                 XCTAssertTrue(result.refinedText.contains("auth_token"))
+                for marker in ["<|thought|>", "<|channel>", "<|im_", "<|end|>", "<|assistant|>"] {
+                    XCTAssertFalse(result.refinedText.contains(marker), "Unexpected template marker: \(marker)")
+                }
+            }
+        } catch { await service.stop(); throw error }
+        await service.stop()
+    }
+
+    func testQwen3FourBRefinesTranslatedEnglish() async throws {
+        let model = RefinementModelDescriptor.qwen3FourB2507
+        let modelURL = try await verifiedModel(model)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL())
+        let configuration = RefinementConfiguration(isEnabled: true, model: model, mode: .smartCleanup)
+        do {
+            let result = try await service.refine(transcript: "Um please send the report by Friday. Keep PR 42 open.",
+                whisperTaskMode: .translateToEnglish, modelURL: modelURL, configuration: configuration,
+                promptTemplate: RefinementPromptTemplate.template(for: .smartCleanup))
+            XCTAssertTrue(result.refinedText.localizedCaseInsensitiveContains("Friday"))
+            XCTAssertTrue(result.refinedText.localizedCaseInsensitiveContains("report"))
+            XCTAssertTrue(result.refinedText.contains("42"))
+        } catch { await service.stop(); throw error }
+        await service.stop()
+    }
+
+    func testQwen3FourBRewritesLongTranscript() async throws {
+        let model = RefinementModelDescriptor.qwen3FourB2507
+        let modelURL = try await verifiedModel(model)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL())
+        let configuration = RefinementConfiguration(isEnabled: true, model: model, mode: .smartCleanup)
+        let paragraphs = (1...36).map {
+            "For checklist item \($0), verify the payment report includes the expected journal number and each receipt total. Save the signed report in the review folder before closing the checklist item."
+        }
+        let transcript = (["Ask Morgan to inspect the Polaris valve on Thursday."]
+            + paragraphs + ["Leave the Zephyr sensor disconnected until next Monday."]).joined(separator: "\n\n")
+        do {
+            let result = try await service.refine(transcript: transcript, whisperTaskMode: .transcribe,
+                modelURL: modelURL, configuration: configuration,
+                promptTemplate: RefinementPromptTemplate.template(for: .smartCleanup))
+            for detail in ["Polaris", "Thursday", "Zephyr", "Monday"] {
+                XCTAssertTrue(result.refinedText.localizedCaseInsensitiveContains(detail), "Missing source detail: \(detail)")
             }
         } catch { await service.stop(); throw error }
         await service.stop()
@@ -95,14 +150,8 @@ final class RefinementIntegrationTests: XCTestCase {
             throw XCTSkip("Known Qwen 0.6B quality limitation; set DICTAFLOW_RUN_QUALITY_PROBES=1 to run the strict probe")
         }
         let model = RefinementModelDescriptor.qwen3Small
-        guard FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(model.filename).path) else {
-            throw XCTSkip("Pinned Qwen test weights are not installed")
-        }
-        let downloads = WhisperModelDownloadService(modelsDirectoryURL: fixtures)
-        let verified = await downloads.verifiedRefinementModelURL(for: model)
-        let url = try XCTUnwrap(verified)
-        let runtime = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "llama-server"))
-        let service = LlamaCLITranscriptRefinementService(executableURL: runtime)
+        let url = try await verifiedModel(model)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL())
         let opening = (1...30).map { "Module \($0) uses auth_token for its API request. Its review is tracked in PR \($0 + 42)." }.joined(separator: "\n")
         let ending = (31...60).map { "Module \($0) uses auth_token for its API request. Its review is tracked in PR \($0 + 42)." }.joined(separator: "\n")
         let transcript = opening + "\nSend the report Tuesday. Actually Wednesday.\n" + ending
@@ -119,14 +168,8 @@ final class RefinementIntegrationTests: XCTestCase {
     }
 
     func testVerifiedLlamaInferenceAndWakeAfterIdle() async throws {
-        guard FileManager.default.fileExists(atPath: fixtures.appendingPathComponent(RefinementModelDescriptor.qwen3Small.filename).path) else {
-            throw XCTSkip("Pinned GGUF test weights are not installed")
-        }
-        let downloads = WhisperModelDownloadService(modelsDirectoryURL: fixtures)
-        let verified = await downloads.verifiedRefinementModelURL(for: .qwen3Small)
-        let modelURL = try XCTUnwrap(verified)
-        let runtime = try XCTUnwrap(Bundle.main.url(forAuxiliaryExecutable: "llama-server"))
-        let service = LlamaCLITranscriptRefinementService(executableURL: runtime, idleSleepSeconds: 2)
+        let modelURL = try await verifiedModel(.qwen3Small)
+        let service = LlamaCLITranscriptRefinementService(executableURL: try runtimeURL(), idleSleepSeconds: 2)
         let started = ContinuousClock.now
         do {
             try await service.prepare(modelURL: modelURL)
@@ -138,10 +181,22 @@ final class RefinementIntegrationTests: XCTestCase {
                 XCTAssertFalse(result.refinedText.isEmpty)
                 print("llama warm refinement: \(inferenceStart.duration(to: .now))")
             }
-            try await Task.sleep(for: .seconds(4))
+            let endpoint = await service.baseURL
+            let propsURL = try XCTUnwrap(endpoint).appendingPathComponent("props")
+            let sleepDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+            var sleeping = try await isSleeping(at: propsURL)
+            while !sleeping, ContinuousClock.now < sleepDeadline {
+                try await Task.sleep(for: .milliseconds(200))
+                sleeping = try await isSleeping(at: propsURL)
+            }
+            XCTAssertTrue(sleeping, "The idle server never reported sleep")
             let wakeStarted = ContinuousClock.now
             try await service.prepare(modelURL: modelURL)
             print("llama preparation after idle: \(wakeStarted.duration(to: .now))")
+            let activeEndpoint = await service.baseURL
+            let stillSleeping = try await isSleeping(at: propsURL)
+            XCTAssertEqual(activeEndpoint, endpoint)
+            XCTAssertFalse(stillSleeping, "Preparing the same worker must wake it")
             let result = try await service.refine(transcript: "Please send the report tomorrow.", whisperTaskMode: .transcribe,
                 modelURL: modelURL, configuration: .default, promptTemplate: "")
             XCTAssertFalse(result.refinedText.isEmpty)
@@ -150,5 +205,12 @@ final class RefinementIntegrationTests: XCTestCase {
             throw error
         }
         await service.stop()
+    }
+
+    private func isSleeping(at propsURL: URL) async throws -> Bool {
+        let (data, response) = try await URLSession.shared.data(from: propsURL)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let props = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        return try XCTUnwrap(props?["is_sleeping"] as? Bool)
     }
 }

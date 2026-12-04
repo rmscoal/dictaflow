@@ -17,7 +17,6 @@ if [ "${CODE_SIGNING_ALLOWED:-YES}" != NO ]; then
   fi
   codesign "${SIGN_ARGS[@]}" "$DESTINATION_DIR/dictaflow-mcp"
 fi
-bash "$ROOT_DIR/script/ensure_audio_runtime.sh" "$DESTINATION_DIR/AudioRuntime"
 NOTICES_DIR="$(dirname "$DESTINATION_DIR")/Resources/ThirdParty"
 mkdir -p "$NOTICES_DIR"
 for checkout in "$ROOT_DIR/Packages/AgentVoice/.build/checkouts/"*; do

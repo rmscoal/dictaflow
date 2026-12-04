@@ -5,13 +5,21 @@ import Testing
 /// Opt-in local synthesis with existing checksum-pinned assets. No downloads,
 /// microphone, playback, history access, or changes to installed application settings.
 struct LiquidSpeechIntegrationTests {
+    private func executable() throws -> URL {
+        let runtimeDirectory = try #require(ProcessInfo.processInfo.environment["DICTAFLOW_LIQUID_TEST_RUNTIME_DIR"],
+                                            "Supply the signed app's Contents/MacOS directory.")
+        let url = URL(fileURLWithPath: runtimeDirectory, isDirectory: true).appendingPathComponent("llama-server")
+        try #require(FileManager.default.isExecutableFile(atPath: url.path), "Invalid executable: \(url.path)")
+        return url
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS"] == "1",
                    "Requires explicit opt-in and existing pinned Liquid fixtures."))
     func verifiedModelSwitchesVoiceAndAccentPresets() async throws {
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = package.deletingLastPathComponent().deletingLastPathComponent()
         let assets = LiquidAssets(directory: root.appendingPathComponent(".build/agentvoice-fixtures/models"))
-        let runtime = LiquidRuntime(executable: root.appendingPathComponent(".build/liquid-runtime/bin/llama-server"),
+        let runtime = LiquidRuntime(executable: try executable(),
                                     assets: assets, configuration: LiquidRuntimeConfiguration(ttsSeed: 42))
         let text = "This is how your agent will sound when it reads a reply."
         do {
@@ -37,7 +45,7 @@ struct LiquidSpeechIntegrationTests {
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let root = package.deletingLastPathComponent().deletingLastPathComponent()
         let assets = LiquidAssets(directory: root.appendingPathComponent(".build/agentvoice-fixtures/models"))
-        let runtime = LiquidRuntime(executable: root.appendingPathComponent(".build/liquid-runtime/bin/llama-server"),
+        let runtime = LiquidRuntime(executable: try executable(),
                                     assets: assets, configuration: LiquidRuntimeConfiguration(ttsSeed: 42))
         do {
             let speech = try await runtime.synthesize("Bonjour, mon ordinateur est sur la table. Il fonctionne très bien.")
@@ -64,7 +72,7 @@ struct LiquidSpeechIntegrationTests {
         #expect(try await assets.isReady(), "Supply the existing pinned Liquid fixtures; this test never downloads them.")
         let output = root.appendingPathComponent(".build/liquid-speech-check")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let runtime = LiquidRuntime(executable: root.appendingPathComponent(".build/liquid-runtime/bin/llama-server"),
+        let runtime = LiquidRuntime(executable: try executable(),
                                     assets: assets, configuration: LiquidRuntimeConfiguration(ttsSeed: 42))
         do {
             let longEnglish = Array(repeating: LiquidSpeechTests.historicalReview, count: 3).joined(separator: "\n\n")
