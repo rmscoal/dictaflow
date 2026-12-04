@@ -16,7 +16,7 @@ final class OmdoMigrationTests: XCTestCase {
     }
 
     private let legacyHelper = "/Applications/DictaFlow Dev.app/Contents/MacOS/dictaflow-mcp"
-    private let currentHelper = "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp"
+    private let currentHelper = "/Applications/Omdo Dev.app/Contents/MacOS/omdo-mcp"
     private let installation = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
 
     private func fixture() throws -> URL {
@@ -675,7 +675,7 @@ final class OmdoMigrationTests: XCTestCase {
             throw XCTSkip("Set OMDO_TEST_CODEX to test real Codex readback.")
         }
         let host = try fixture()
-        let helper = host.appendingPathComponent("dictaflow-mcp")
+        let helper = host.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
         let args = AgentVoiceHostInstaller.serverArguments(appID: "com.dictaflow.dev", installationID: installation, host: .codex)
@@ -773,7 +773,7 @@ final class OmdoMigrationTests: XCTestCase {
         """#
         try Data(script.utf8).write(to: cli)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: cli.path)
-        let helper = host.appendingPathComponent("dictaflow-mcp")
+        let helper = host.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
         let configURL = AgentVoiceHostInstaller.codexConfigURL(homeDirectoryURL: host)
@@ -881,7 +881,7 @@ final class OmdoMigrationTests: XCTestCase {
     private func fakeCodexFixture(config: String) throws -> (host: URL, cli: URL, helper: URL, configURL: URL) {
         let host = try fixture()
         let cli = try fakeCodexCLI(in: host)
-        let helper = host.appendingPathComponent("dictaflow-mcp")
+        let helper = host.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: helper.path)
         let configURL = AgentVoiceHostInstaller.codexConfigURL(homeDirectoryURL: host)
@@ -1019,18 +1019,37 @@ final class OmdoMigrationTests: XCTestCase {
         enabled = false
         """.utf8)
         let owns: (String) -> Bool = {
-            AgentVoiceHostMigration.isOwnedHelper($0, current: "/Applications/Omdo.app/Contents/MacOS/dictaflow-mcp", appID: "com.dictaflow")
+            AgentVoiceHostMigration.isOwnedHelper($0, current: "/Applications/Omdo.app/Contents/MacOS/omdo-mcp", appID: "com.dictaflow")
         }
         let migrated = try CodexMCPConfiguration(original).candidate(
-            executable: "/Applications/Omdo.app/Contents/MacOS/dictaflow-mcp", arguments: newArgs, ownsPath: owns)
+            executable: "/Applications/Omdo.app/Contents/MacOS/omdo-mcp", arguments: newArgs, ownsPath: owns)
         let result = try CodexMCPConfiguration(migrated)
         XCTAssertFalse(result.aliases.contains("dictaflow"))
         XCTAssertTrue(result.aliases.contains("omdo"))
         XCTAssertTrue(result.isDisabled(alias: "omdo"))
         let output = String(decoding: migrated, as: UTF8.self)
-        XCTAssertTrue(output.contains("/Applications/Omdo.app/Contents/MacOS/dictaflow-mcp"))
+        XCTAssertTrue(output.contains("/Applications/Omdo.app/Contents/MacOS/omdo-mcp"))
         XCTAssertTrue(output.contains(installation.uuidString))
         XCTAssertFalse(output.contains("22222222-2222-2222-2222-222222222222"))
+    }
+
+    func testCodexUpdatesOwnedOmdoEntryWithLegacyHelperPath() throws {
+        let oldHelper = "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp"
+        let original = Data("""
+        [mcp_servers.omdo]
+        command = '\(oldHelper)'
+        args = ['old']
+        enabled = false
+        """.utf8)
+        let migrated = try CodexMCPConfiguration(original).candidate(
+            executable: currentHelper, arguments: ["new"], ownsPath: {
+                AgentVoiceHostMigration.isOwnedHelper($0, current: self.currentHelper, appID: "com.dictaflow.dev")
+            })
+        let result = try CodexMCPConfiguration(migrated)
+        XCTAssertTrue(result.isDisabled(alias: "omdo"))
+        let output = String(decoding: migrated, as: UTF8.self)
+        XCTAssertTrue(output.contains(currentHelper))
+        XCTAssertFalse(output.contains(oldHelper))
     }
 
     func testCodexStillRejectsForeignHelperEvenWithLegacyAlias() throws {
@@ -1040,10 +1059,10 @@ final class OmdoMigrationTests: XCTestCase {
         args = ['stale']
         """.utf8)
         let owns: (String) -> Bool = {
-            AgentVoiceHostMigration.isOwnedHelper($0, current: "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp", appID: "com.dictaflow.dev")
+            AgentVoiceHostMigration.isOwnedHelper($0, current: "/Applications/Omdo Dev.app/Contents/MacOS/omdo-mcp", appID: "com.dictaflow.dev")
         }
         XCTAssertThrowsError(try CodexMCPConfiguration(original).candidate(
-            executable: "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp", arguments: ["ours"], ownsPath: owns)) {
+            executable: "/Applications/Omdo Dev.app/Contents/MacOS/omdo-mcp", arguments: ["ours"], ownsPath: owns)) {
             guard case CodexMCPConfiguration.EditError.unknownOwner = $0 else { return XCTFail("Expected unknown owner") }
         }
     }
@@ -1053,7 +1072,7 @@ final class OmdoMigrationTests: XCTestCase {
             appID: "com.dictaflow", installationID: UUID(uuidString: "33333333-3333-3333-3333-333333333333")!, host: .museCode)
         let newArgs = AgentVoiceHostInstaller.serverArguments(appID: "com.dictaflow", installationID: installation, host: .museCode)
         let releaseHelper = "/Applications/DictaFlow.app/Contents/MacOS/dictaflow-mcp"
-        let currentReleaseHelper = "/Applications/Omdo.app/Contents/MacOS/dictaflow-mcp"
+        let currentReleaseHelper = "/Applications/Omdo.app/Contents/MacOS/omdo-mcp"
         let old: [String: Any] = ["mcp_servers": [
             "dictaflow": ["transport": "stdio", "command": releaseHelper, "args": oldArgs, "enabled": false]]]
         let original = try JSONSerialization.data(withJSONObject: old)
@@ -1106,6 +1125,26 @@ final class OmdoMigrationTests: XCTestCase {
             data: rewritten, executable: currentHelper, arguments: ["different installation"]).matches)
         XCTAssertThrowsError(try AgentVoiceHostInstaller.migratedMuseSettings(original,
             path: "/fixture", executable: currentHelper, arguments: args, ownsPath: { _ in false }))
+    }
+
+    func testMuseUpdatesOmdoHelperAndGuardTogether() throws {
+        let previousHelper = "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp"
+        let args = AgentVoiceHostInstaller.serverArguments(appID: "com.dictaflow.dev", installationID: installation, host: .museCode)
+        let original = try JSONSerialization.data(withJSONObject: [
+            "mcp_servers": ["omdo": ["transport": "stdio", "command": previousHelper, "args": args, "enabled": false]],
+            "hooks": ["PreToolUse": [["matcher": "mcp__omdo__.*", "hooks": [
+                ["type": "command", "command": AgentVoiceHostInstaller.museGuardCommand(executable: previousHelper), "timeout": 5]
+            ]]]]
+        ] as [String: Any])
+        let updated = try AgentVoiceHostInstaller.migratedMuseSettings(original, path: "/fixture", executable: currentHelper,
+            arguments: args, ownsPath: {
+                AgentVoiceHostMigration.isOwnedHelper($0, current: self.currentHelper, appID: "com.dictaflow.dev")
+            })
+        let status = AgentVoiceHostInstaller.museEntryStatus(data: updated, executable: currentHelper, arguments: args)
+        XCTAssertTrue(status.matches)
+        XCTAssertTrue(status.disabled)
+        XCTAssertTrue(AgentVoiceHostInstaller.hooksStatus(data: updated, host: .museCode, executable: currentHelper).matches)
+        XCTAssertFalse(String(decoding: updated, as: UTF8.self).contains(previousHelper))
     }
 
     func testHostRecoveryFinalizesAnAlreadyAppliedPairWithoutRewritingIt() async throws {

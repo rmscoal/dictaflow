@@ -230,7 +230,7 @@ final class AgentVoiceCoordinator: ObservableObject {
     }
 
     var connectionCommand: String {
-        let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dictaflow-mcp").path
+        let executable = AgentVoiceHostInstaller.bundledHelperURL.path
         return "\"\(executable)\" --app-id \(appID) --installation-id \(installationID.uuidString) --host codex"
     }
 

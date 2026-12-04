@@ -7,7 +7,7 @@ import MCP
 /// any such extensions, so ignore unsupported values rather than failing initialization.
 /// All other message fields and all non-initialization messages pass through unchanged.
 public actor InitializationCompatibilityTransport: Transport {
-    public nonisolated let logger = Logger(label: "com.dictaflow.mcp.transport") { _ in SwiftLogNoOpLogHandler() }
+    public nonisolated let logger = Logger(label: "omdo.mcp.transport") { _ in SwiftLogNoOpLogHandler() }
     private let base: any Transport
 
     public init(base: any Transport) { self.base = base }

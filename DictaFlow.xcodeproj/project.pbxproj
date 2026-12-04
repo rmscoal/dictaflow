@@ -312,6 +312,7 @@
 			name = "Bundle Llama Server Runtime";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/llama-server",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/omdo-mcp",
 				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/dictaflow-mcp",
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -345,6 +346,7 @@
 			name = "Bundle Llama Server Runtime";
 			outputPaths = (
 				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/llama-server",
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/omdo-mcp",
 				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_FOLDER_PATH)/dictaflow-mcp",
 			);
 			runOnlyForDeploymentPostprocessing = 0;

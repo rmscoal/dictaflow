@@ -26,7 +26,7 @@ struct MCPCompatibilityTests {
     @Test func installedProtocolFixtureInitializesTheRealHelperWithoutExternalShim() throws {
         let process = Process()
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        process.executableURL = package.appendingPathComponent(".build/debug/dictaflow-mcp")
+        process.executableURL = package.appendingPathComponent(".build/debug/omdo-mcp")
         process.arguments = ["--app-id", "com.dictaflow.dev", "--installation-id", UUID().uuidString, "--host", "fixture"]
         let input = Pipe()
         let output = Pipe()
@@ -49,6 +49,8 @@ struct MCPCompatibilityTests {
         let reply = try #require(JSONSerialization.jsonObject(with: received) as? [String: Any])
         #expect(reply["error"] == nil)
         let result = try #require(reply["result"] as? [String: Any])
-        #expect((result["serverInfo"] as? [String: Any])?["name"] as? String == "dictaflow-agent-voice")
+        let server = try #require(result["serverInfo"] as? [String: Any])
+        #expect(server["name"] as? String == "omdo-mcp")
+        #expect(server["title"] as? String == "Omdo MCP")
     }
 }

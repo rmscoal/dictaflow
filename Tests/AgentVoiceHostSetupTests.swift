@@ -4,7 +4,7 @@ import XCTest
 
 final class AgentVoiceHostSetupTests: XCTestCase {
     func testMuseSetupPreservesExecutableAndSeparateArguments() throws {
-        let path = "/Applications/DictaFlow \"Dev\".app/Contents/MacOS/dictaflow-mcp"
+        let path = "/Applications/DictaFlow \"Dev\".app/Contents/MacOS/omdo-mcp"
         let installation = UUID()
         let snippet = try AgentVoiceHostSetup.snippet(for: .museCode, executable: path,
                                                      appID: "com.dictaflow.dev", installationID: installation)
@@ -17,7 +17,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
     }
 
     func testHooksSnippetMatchesDocumentedHostFields() throws {
-        let executable = "/Applications/DictaFlow Dev.app/Contents/MacOS/dictaflow-mcp"
+        let executable = "/Applications/DictaFlow Dev.app/Contents/MacOS/omdo-mcp"
         let codex = try XCTUnwrap(AgentVoiceHostSetup.hooksSnippet(for: .codex, executable: executable))
         let codexJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(codex.utf8)) as? [String: Any])
         let codexHooks = try XCTUnwrap(codexJSON["hooks"] as? [String: Any])
@@ -49,7 +49,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
 
     func testHooksSnippetMatchesOneClickSetup() throws {
         // Manual setup must install byte-identical hook definitions.
-        let executable = "/Applications/DictaFlow Dev.app/Contents/MacOS/dictaflow-mcp"
+        let executable = "/Applications/DictaFlow Dev.app/Contents/MacOS/omdo-mcp"
         for host: AgentVoiceHostAvailability.Host in [.codex, .claudeCode, .museCode] {
             let snippet = try XCTUnwrap(AgentVoiceHostSetup.hooksSnippet(for: host, executable: executable))
             let snippetHooks = try XCTUnwrap(
@@ -79,7 +79,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
         // host or MCP helper.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stub = directory.appendingPathComponent("dictaflow-mcp")
+        let stub = directory.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8).write(to: stub)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
         let command = AgentVoiceHostInstaller.claudeGuardCommand(executable: stub.path)
@@ -93,7 +93,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
         process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 0)
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "--hook-event\nPreToolUse\n--host\nclaude\n")
-        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/dictaflow-mcp"
+        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/omdo-mcp"
         let quoted = AgentVoiceHostInstaller.claudeGuardCommand(executable: path)
         XCTAssertTrue(quoted.hasSuffix(" --hook-event PreToolUse --host claude"))
         let echo = Process()
@@ -108,11 +108,11 @@ final class AgentVoiceHostSetupTests: XCTestCase {
     }
 
     func testMuseGuardCommandDoesNotInterpretExecutableCharacters() throws {
-        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/dictaflow-mcp"
+        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/omdo-mcp"
         // A local shell fixture captures argv without invoking a host or MCP helper.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let stub = directory.appendingPathComponent("dictaflow-mcp")
+        let stub = directory.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nprintf '%s\\n' \"$@\"\n".utf8).write(to: stub)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: stub.path)
         let command = AgentVoiceHostInstaller.museGuardCommand(executable: stub.path)
@@ -146,7 +146,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
     }
 
     func testCodexSnippetPreApprovesTools() throws {
-        let snippet = try AgentVoiceHostSetup.snippet(for: .codex, executable: "/bin/dictaflow-mcp",
+        let snippet = try AgentVoiceHostSetup.snippet(for: .codex, executable: "/bin/omdo-mcp",
                                                       appID: "com.dictaflow.dev", installationID: UUID())
         XCTAssertTrue(snippet.contains("[mcp_servers.omdo]"))
         XCTAssertTrue(snippet.contains("default_tools_approval_mode = \"approve\""),
@@ -154,7 +154,7 @@ final class AgentVoiceHostSetupTests: XCTestCase {
     }
 
     func testShellSetupDoesNotInterpretExecutableCharacters() throws {
-        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/dictaflow-mcp"
+        let path = "/Applications/DictaFlow's $example `name`.app/Contents/MacOS/omdo-mcp"
         let snippet = try AgentVoiceHostSetup.snippet(for: .claudeCode, executable: path,
                                                      appID: "com.dictaflow.dev", installationID: UUID())
         // A local shell fixture captures argv without invoking a host or MCP helper.

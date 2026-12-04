@@ -13,6 +13,12 @@ enum AgentVoiceHostInstaller {
 
     nonisolated static let serverAlias = "omdo"
     nonisolated static let legacyAlias = "dictaflow"
+    nonisolated static let helperName = "omdo-mcp"
+    nonisolated static let legacyHelperName = "dictaflow-mcp"
+
+    static var bundledHelperURL: URL {
+        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/\(helperName)")
+    }
 
     // MARK: - State
 
@@ -564,7 +570,7 @@ enum AgentVoiceHostInstaller {
         return fields.count == 3 && !fields.lexicographicallyPrecedes([2, 1, 118])
     }
 
-    /// Reads the DictaFlow server entry, reporting whether it exists, matches, or is disabled.
+    /// Reads the Omdo server entry, reporting whether it exists, matches, or is disabled.
     static func museEntryStatus(data: Data?, executable: String, arguments: [String]) -> (found: Bool, matches: Bool, disabled: Bool) {
         guard let data, !data.isEmpty,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -785,7 +791,7 @@ enum AgentVoiceHostInstaller {
                     let reservedMatcher = aliases.contains {
                         matcher?.range(of: "mcp__\($0)\(matcherSuffix)", options: .regularExpression) != nil
                     }
-                    for handler in handlers where isDictaFlowHook(handler) || reservedMatcher {
+                    for handler in handlers where isAgentVoiceHook(handler) || reservedMatcher {
                         var candidate = handler
                         if let status = candidate.removeValue(forKey: "statusMessage"),
                            !["Omdo: Agent Voice", "DictaFlow: Agent Voice"].contains(status as? String ?? "") {
@@ -826,7 +832,7 @@ enum AgentVoiceHostInstaller {
 
     // MARK: - Native lifecycle hooks
 
-    /// Events with a documented DictaFlow hook, per host. Codex documents
+    /// Events with a documented Agent Voice hook, per host. Codex documents
     /// UserPromptSubmit, Stop, and Interrupt with a Codex-specific turn_id.
     /// Claude Code documents UserPromptSubmit and Stop with session_id only
     /// and has no Interrupt event, so none is invented for it. Both Claude
@@ -843,11 +849,11 @@ enum AgentVoiceHostInstaller {
         }
     }
 
-    /// Matcher selecting every DictaFlow MCP tool for the PreToolUse guard.
+    /// Matcher selecting every Omdo MCP tool for the PreToolUse guard.
     /// Both hosts document the `mcp__<server>__.*` form for this.
     static let omdoToolMatcher = "mcp__omdo__.*"
 
-    /// The matcher DictaFlow installs for one event, or nil for events whose
+    /// The matcher Omdo installs for one event, or nil for events whose
     /// group carries no matcher. Lifecycle events match every occurrence.
     static func expectedHookMatcher(for host: Host, event: String) -> String? {
         switch (host, event) {
@@ -895,7 +901,7 @@ enum AgentVoiceHostInstaller {
     }
 
     /// The exact PreToolUse guard handler for one host. The helper runs once
-    /// per DictaFlow tool call and denies child callers from host-supplied
+    /// per Omdo tool call and denies child callers from host-supplied
     /// identity; it prints nothing for the main session. Both hosts use
     /// shell form with a quoted executable path: Claude Code added the
     /// exec-form `args` array only in 2.1.139, while setup still supports
@@ -953,9 +959,9 @@ enum AgentVoiceHostInstaller {
             // under another matcher (for example a hand-edited group) is
             // stale: it is found but never matches.
             let own = groups.filter { ($0["matcher"] as? String) == expectedMatcher }
-                .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }.filter(isDictaFlowHook)
+                .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }.filter(isAgentVoiceHook)
             let stray = groups.filter { ($0["matcher"] as? String) != expectedMatcher }
-                .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }.filter(isDictaFlowHook)
+                .flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }.filter(isAgentVoiceHook)
             if !own.isEmpty || !stray.isEmpty { found = true }
             guard stray.isEmpty,
                   let expected = expectedAnyHookHandler(for: host, event: event, executable: executable),
@@ -964,15 +970,15 @@ enum AgentVoiceHostInstaller {
                 continue
             }
         }
-        // A stale DictaFlow handler under an event we no longer install
+        // A stale Agent Voice handler under an event we no longer install
         // (for example Interrupt on Claude Code) also means not current.
         for (event, groups) in hooks where !expectedHookEvents(for: host).contains(event) {
-            if hookHandlers(in: groups).contains(where: isDictaFlowHook) { found = true; matches = false }
+            if hookHandlers(in: groups).contains(where: isAgentVoiceHook) { found = true; matches = false }
         }
         return (found, matches && found)
     }
 
-    /// Merges DictaFlow hooks into a Codex `hooks.json` root object,
+    /// Merges Agent Voice hooks into a Codex `hooks.json` root object,
     /// preserving other top-level keys, events, groups, and handlers.
     static func mergedCodexHooks(existing: Data?) throws -> Data {
         // Codex installs no command hooks, so the executable is unused.
@@ -980,7 +986,7 @@ enum AgentVoiceHostInstaller {
                             path: codexHooksURL().path, executable: "")
     }
 
-    /// Merges DictaFlow hooks into Claude Code `settings.json`, preserving
+    /// Merges Agent Voice hooks into Claude Code `settings.json`, preserving
     /// every other setting and hook.
     static func mergedClaudeSettings(existing: Data?, executable: String) throws -> Data {
         try mergedHooksData(existing: existing, host: .claudeCode,
@@ -1016,7 +1022,7 @@ enum AgentVoiceHostInstaller {
                   groups.allSatisfy({ $0["hooks"] is [[String: Any]] }) else {
                 throw InstallerError.invalidHooksFile(path: path)
             }
-            hooks[event] = groupsWithoutDictaFlow(in: groups)
+            hooks[event] = groupsWithoutAgentVoice(in: groups)
         }
         for event in expectedHookEvents(for: host) {
             guard let handler = expectedAnyHookHandler(for: host, event: event, executable: executable) else { continue }
@@ -1036,12 +1042,12 @@ enum AgentVoiceHostInstaller {
         return groups.flatMap { ($0["hooks"] as? [[String: Any]]) ?? [] }
     }
 
-    /// Strips DictaFlow handlers from hook groups, dropping groups left empty.
-    private static func groupsWithoutDictaFlow(in groups: [[String: Any]]) -> [[String: Any]] {
+    /// Strips Agent Voice handlers from hook groups, dropping groups left empty.
+    private static func groupsWithoutAgentVoice(in groups: [[String: Any]]) -> [[String: Any]] {
         groups.compactMap { group in
             var copy = group
             let handlers = (group["hooks"] as? [[String: Any]]) ?? []
-            let kept = handlers.filter { handler in !isDictaFlowHook(handler) }
+            let kept = handlers.filter { handler in !isAgentVoiceHook(handler) }
             if kept.count == handlers.count { return group }
             guard !kept.isEmpty else { return nil }
             copy["hooks"] = kept
@@ -1049,7 +1055,7 @@ enum AgentVoiceHostInstaller {
         }
     }
 
-    private static func isDictaFlowHook(_ handler: [String: Any]) -> Bool {
+    private static func isAgentVoiceHook(_ handler: [String: Any]) -> Bool {
         if (handler["type"] as? String) == "mcp_tool", [serverAlias, legacyAlias].contains(handler["server"] as? String ?? "") { return true }
         // Our own PreToolUse guard, recognized by invocation shape, not by
         // substrings: the helper executable must be the invoked program and
@@ -1071,7 +1077,7 @@ enum AgentVoiceHostInstaller {
     }
 
     private static func isHelperExecutable(_ token: String) -> Bool {
-        token == "dictaflow-mcp" || token.hasSuffix("/dictaflow-mcp")
+        [helperName, legacyHelperName].contains { token == $0 || token.hasSuffix("/" + $0) }
     }
 
     /// Splits a shell-form command into tokens, honoring single and double
