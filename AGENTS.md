@@ -14,7 +14,7 @@ DictaFlow is a native macOS-only Swift app for private local dictation. It recor
 - `Features/AgentVoice/`: Agent Voice General and History tabs, host setup cards, host brands, and manual setup snippets.
 - `Services/`: system boundaries for audio recording, permissions, hotkeys, model downloads, Whisper, settings, and text insertion.
 - `Services/AgentVoice/`: Agent Voice coordinator, host installer, and host availability probing for Codex, Claude Code, and Muse Code.
-- `Packages/AgentVoice/`: self-contained Swift package. `AgentVoice` holds the voice contract, SQLite store, local bridge, and Liquid speech runtime; `AgentVoiceMCP` holds the tool adapter and PreToolUse `HookGuard`; `DictaFlowMCP` is the bundled `dictaflow-mcp` helper executable hosts launch.
+- `Packages/AgentVoice/`: self-contained Swift package. `AgentVoice` holds the voice contract, SQLite store, local bridge, and Liquid speech runtime; `AgentVoiceMCP` holds the tool adapter and PreToolUse `HookGuard`; `OmdoMCP` is the bundled `omdo-mcp` helper executable hosts launch.
 - `Models/`: Codable/value types and UI state enums.
 - `Docs/AgentVoice.md`: the Agent Voice lifecycle, host-boundary, and verification contract. Read it before changing Agent Voice behaviour; keep it accurate when behaviour changes.
 - `Vendor/whisper.cpp/`: third-party vendored Whisper source and XCFramework build script. Avoid edits unless explicitly requested.
@@ -47,7 +47,7 @@ xcodebuild -project DictaFlow.xcodeproj -scheme "DictaFlow Dev" -configuration D
 
 ## Agent Voice Rules
 
-- Keep Agent Voice local-first: hosts talk to the app only through the bundled `dictaflow-mcp` helper and the private local socket. Do not add remote MCP servers, cloud speech, or transcript scraping; prompt text comes only from the hook's explicit payload fields.
+- Keep Agent Voice local-first: hosts talk to the app only through the bundled `omdo-mcp` helper and the private local socket. Do not add remote MCP servers, cloud speech, or transcript scraping; prompt text comes only from the hook's explicit payload fields.
 - Only the main (user-facing) agent may open voice interactions, submit renditions, admit playback, or interrupt speech. Enforce this from host-supplied identity only (Codex `_meta` thread/session IDs, Claude Code hook `agent_id`, Muse session/thread variables), never from model-supplied tool arguments such as a self-declared `agent_id`, thread, or role.
 - Respect the supported host floors the installer enforces (Codex 0.156.0, Claude Code 2.1.118). Missing or unverifiable caller identity must fail closed for voice while the written answer continues; do not weaken this to fail open.
 - Do not add `${agent_id}` to Codex hook templates: Codex fails a hook when an optional field is absent. Codex children are identified by thread versus session ID, not by `agent_id`.

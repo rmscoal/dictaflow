@@ -3,7 +3,7 @@ import XCTest
 @testable import DictaFlow_Dev
 
 final class AgentVoiceHostInstallerTests: XCTestCase {
-    private let executable = "/Applications/DictaFlow Dev.app/Contents/MacOS/dictaflow-mcp"
+    private let executable = "/Applications/Omdo Dev.app/Contents/MacOS/omdo-mcp"
     private let installation = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
 
     private func arguments(host: AgentVoiceHostAvailability.Host) -> [String] {
@@ -121,7 +121,7 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
         // files recognizes our own handlers across stale install paths.
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("dictaflow-mcp")
+        let url = directory.appendingPathComponent("omdo-mcp")
         try Data("#!/bin/sh\nexit 0\n".utf8).write(to: url)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
         return url.path
@@ -387,6 +387,34 @@ final class AgentVoiceHostInstallerTests: XCTestCase {
             "ask": ["mcp__omdo__inspect"]
         ])
         XCTAssertTrue(AgentVoiceHostInstaller.hooksStatus(data: data, host: .claudeCode, executable: executable).matches)
+    }
+
+    func testClaudeUpdatesOmdoRegistrationWithLegacyHelperPath() async throws {
+        let executable = try makeExecutable()
+        let home = try makeHome()
+        let previousHelper = "/Applications/Omdo Dev.app/Contents/MacOS/dictaflow-mcp"
+        let registry = home.appendingPathComponent(".claude.json")
+        let settings = AgentVoiceHostInstaller.claudeSettingsURL(homeDirectoryURL: home)
+        try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("""
+        {"mcpServers":{"omdo":{"type":"stdio","command":"\(previousHelper)","args":[]}}}
+        """.utf8).write(to: registry)
+        let previousHooks = try XCTUnwrap(AgentVoiceHostSetup.hooksSnippet(for: .claudeCode, executable: previousHelper))
+        try Data(previousHooks.utf8).write(to: settings)
+        let runner = StubRunner(handlers: [{ _, args in
+            args == ["--version"] ? .init(exitCode: 0, stdout: "2.1.118 (Claude Code)", stderr: "") : nil
+        }])
+
+        _ = try await AgentVoiceHostInstaller.setUp(
+            host: .claudeCode, executable: executable, appID: "com.dictaflow.dev", installationID: installation,
+            agentVoiceEnabled: true, runner: runner, homeDirectoryURL: home,
+            cliDiscovery: { _ in "/bin/claude" }, hostIdle: { true })
+
+        let updated = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: registry)) as? [String: Any])
+        let servers = try XCTUnwrap(updated["mcpServers"] as? [String: [String: Any]])
+        XCTAssertEqual(servers["omdo"]?["command"] as? String, executable)
+        XCTAssertTrue(AgentVoiceHostInstaller.hooksStatus(data: try Data(contentsOf: settings),
+            host: .claudeCode, executable: executable).matches)
     }
 
     func testClaudeRefusesLocalCollisionAndRunningHost() async throws {

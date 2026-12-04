@@ -172,15 +172,14 @@ struct AgentVoiceHostMigration {
         }
     }
 
-    /// A helper is ours when it is the bundled `dictaflow-mcp` inside any
-    /// DictaFlow or Omdo app bundle, release or Dev. The DictaFlow-to-Omdo
-    /// rename and Dev-to-release moves change the path and the recorded
-    /// arguments, so those may drift; the bundle family and binary name may not.
+    /// Upgrades can change the helper basename, bundle path, and launch arguments.
+    /// Only recognize helpers inside a DictaFlow or Omdo app bundle.
     static func isOwnedHelper(_ command: String, current: String, appID: String) -> Bool {
         if command == current { return true }
         let url = URL(fileURLWithPath: command)
         let suffix = ["DictaFlow.app", "DictaFlow Dev.app", "Omdo.app", "Omdo Dev.app"]
-        return command.hasPrefix("/") && url.lastPathComponent == "dictaflow-mcp"
+        let helperNames = [AgentVoiceHostInstaller.helperName, AgentVoiceHostInstaller.legacyHelperName]
+        return command.hasPrefix("/") && helperNames.contains(url.lastPathComponent)
             && url.deletingLastPathComponent().lastPathComponent == "MacOS"
             && url.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent == "Contents"
             && suffix.contains(url.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().lastPathComponent)

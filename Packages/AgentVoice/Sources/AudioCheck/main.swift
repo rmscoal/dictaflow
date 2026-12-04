@@ -219,44 +219,47 @@ do {
         print(String(decoding: data, as: UTF8.self))
         exit(0)
     }
-    let runtime = LiquidRuntime(executable: runtimeDirectory.appendingPathComponent("llama-server"), assets: assets)
+    let executable = runtimeDirectory.appendingPathComponent("llama-server")
+    let runtime = LiquidRuntime(executable: executable, assets: assets)
     do {
         try await assets.download()
         let started = ContinuousClock.now
-    let speech = try await runtime.synthesize("The local voice test is complete. Your recording controls remain unchanged.")
-    let synthesisSeconds = started.duration(to: .now).components
-    try speech.wav.write(to: fixtureDirectory.appendingPathComponent("speech.wav"))
-    let recognitionStart = ContinuousClock.now
-    let text = try await runtime.transcribe(wav: speech.wav, translateToEnglish: false)
-    let recognitionSeconds = recognitionStart.duration(to: .now).components
-    guard text.lowercased().contains("voice"), text.lowercased().contains("recording") else {
-        throw VoiceError.unavailable("Recognition did not recover the expected fixture words.")
-    }
-    await runtime.stop()
-    let synthesis = Task { try await runtime.synthesize(String(repeating: "This long speech will be interrupted. ", count: 40)) }
-    let inFlightDeadline = ContinuousClock.now.advanced(by: .seconds(10))
-    while await runtime.hasExited(), ContinuousClock.now < inFlightDeadline {
-        try await Task.sleep(for: .milliseconds(20))
-    }
-    guard !(await runtime.hasExited()) else { throw VoiceError.unavailable("Synthesis did not start before the cancellation check.") }
-    let cancellationStart = ContinuousClock.now
-    synthesis.cancel()
-    await runtime.stop()
-    if case .success = await synthesis.result {
-        throw VoiceError.unavailable("Synthesis returned audio after cancellation.")
-    }
-    let cancellation = cancellationStart.duration(to: .now).components
-    guard await runtime.hasExited() else { throw VoiceError.unavailable("Cancellation did not observe process exit.") }
-    let report: [String: Any] = ["model_revision": LiquidAssets.revision, "runtime": "b11960 / 8642541b255bfb5dc39cd351a178be09013a55d6",
-        "os": ProcessInfo.processInfo.operatingSystemVersionString, "memory_bytes": ProcessInfo.processInfo.physicalMemory,
-        "tts_seconds": Double(synthesisSeconds.seconds) + Double(synthesisSeconds.attoseconds) / 1e18,
-        "audio_seconds": speech.duration, "audio_bytes": speech.wav.count,
-        "asr_seconds": Double(recognitionSeconds.seconds) + Double(recognitionSeconds.attoseconds) / 1e18,
-        "transcript": text, "cancel_to_observed_exit_seconds": Double(cancellation.seconds) + Double(cancellation.attoseconds) / 1e18,
-        "note": "Synthetic fixture only. Observed process exit does not prove immediate memory reclamation. Co-resident refinement pressure requires separate measurement."]
-    let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-    try data.write(to: fixtureDirectory.appendingPathComponent("report.json"))
-    print(String(decoding: data, as: UTF8.self))
+        let speech = try await runtime.synthesize("The local voice test is complete. Your recording controls remain unchanged.")
+        let synthesisSeconds = started.duration(to: .now).components
+        try speech.wav.write(to: fixtureDirectory.appendingPathComponent("speech.wav"))
+        let recognitionStart = ContinuousClock.now
+        let text = try await runtime.transcribe(wav: speech.wav, translateToEnglish: false)
+        let recognitionSeconds = recognitionStart.duration(to: .now).components
+        guard text.lowercased().contains("voice"), text.lowercased().contains("recording") else {
+            throw VoiceError.unavailable("Recognition did not recover the expected fixture words.")
+        }
+        let synthesis = Task { try await runtime.synthesize(String(repeating: "This long speech will be interrupted. ", count: 40)) }
+        defer { synthesis.cancel() }
+        let inFlightDeadline = ContinuousClock.now.advanced(by: .seconds(10))
+        while !(await runtime.isSynthesisRequestInFlight), ContinuousClock.now < inFlightDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard await runtime.isSynthesisRequestInFlight else {
+            throw VoiceError.unavailable("No TTS request was in flight before the cancellation check.")
+        }
+        let cancellationStart = ContinuousClock.now
+        synthesis.cancel()
+        await runtime.stop()
+        if case .success = await synthesis.result {
+            throw VoiceError.unavailable("Synthesis returned audio after cancellation.")
+        }
+        let cancellation = cancellationStart.duration(to: .now).components
+        guard await runtime.hasExited() else { throw VoiceError.unavailable("Cancellation did not observe process exit.") }
+        let report: [String: Any] = ["model_revision": LiquidAssets.revision, "runtime": serverVersion(executable),
+            "os": ProcessInfo.processInfo.operatingSystemVersionString, "memory_bytes": ProcessInfo.processInfo.physicalMemory,
+            "tts_seconds": Double(synthesisSeconds.seconds) + Double(synthesisSeconds.attoseconds) / 1e18,
+            "audio_seconds": speech.duration, "audio_bytes": speech.wav.count,
+            "asr_seconds": Double(recognitionSeconds.seconds) + Double(recognitionSeconds.attoseconds) / 1e18,
+            "transcript": text, "cancel_to_observed_exit_seconds": Double(cancellation.seconds) + Double(cancellation.attoseconds) / 1e18,
+            "note": "Synthetic fixture only. Observed process exit does not prove immediate memory reclamation. Co-resident refinement pressure requires separate measurement."]
+        let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+        try data.write(to: fixtureDirectory.appendingPathComponent("report.json"))
+        print(String(decoding: data, as: UTF8.self))
     } catch {
         await runtime.stop()
         throw error

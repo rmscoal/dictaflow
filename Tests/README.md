@@ -132,8 +132,16 @@ weights or use the user's model cache. Download the artifacts pinned in
 ```
 
 Every fixture is checksum-verified before inference. These tests use synthetic
-English and Indonesian text, check nonempty output and completion, exercise llama wake after idle. Their two-second
-idle interval keeps the tests short; the app uses 300 seconds.
+English and Indonesian text to check all six supported models, translation
+cleanup, long transcripts, and llama-server sleep and wake. The idle test uses
+two seconds and checks the server's reported state before and after wake. The
+app uses 300 seconds.
+
+For runtime qualification, set `TEST_RUNNER_DICTAFLOW_REQUIRE_REFINEMENT_FIXTURES=1`
+so missing fixtures fail the tests. To compare two verified runtimes with the
+same hosted tests, set `TEST_RUNNER_DICTAFLOW_REFINEMENT_TEST_RUNTIME` to the
+absolute path of the alternate `llama-server`. Keep its adjacent libraries and
+symlinks intact. Unset the override to verify the executable in the app bundle.
 
 For optimized inference checks, run the same command with
 `-configuration Release ENABLE_TESTABILITY=YES`.

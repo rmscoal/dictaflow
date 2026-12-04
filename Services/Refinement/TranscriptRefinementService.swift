@@ -36,7 +36,7 @@ actor LlamaCLITranscriptRefinementService: TranscriptRefinementServiceProtocol {
     private let idleSleepSeconds: Int
     private var process: Process?
     private var modelURL: URL?
-    private var baseURL: URL?
+    private(set) var baseURL: URL?
     private var startupTask: Task<URL, Error>?
     private var serverID = UUID()
     private var shutdownTask: Task<Void, Never>?

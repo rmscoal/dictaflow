@@ -268,7 +268,7 @@ struct AgentVoiceConnectionsTab: View {
     // MARK: - Snippets
 
     private static var executablePath: String {
-        Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/dictaflow-mcp").path
+        AgentVoiceHostInstaller.bundledHelperURL.path
     }
 
     private func setupSnippet(for host: Host) -> String {
@@ -294,12 +294,12 @@ struct AgentVoiceConnectionsTab: View {
     private static func hooksNote(for host: Host, hasHooks: Bool) -> String? {
         guard hasHooks else { return nil }
         if host == .codex {
-            return "With Codex 0.156.0 or later, replace only the old DictaFlow hooks in \(AgentVoiceHostInstaller.codexHooksURL().path). Keep existing server and per-tool policies when renaming the table to omdo. Start a new session and review the hooks with /hooks."
+            return "With Codex 0.156.0 or later, replace only the old Agent Voice hooks in \(AgentVoiceHostInstaller.codexHooksURL().path). Keep existing server and per-tool policies when renaming the table to omdo. Start a new session and review the hooks with /hooks."
         }
         if host == .museCode {
             return "When upgrading, close Muse Code. Rename the old dictaflow entry to omdo, keep its settings, and replace only its voice guard in \(AgentVoiceHostInstaller.museSettingsURL().path)."
         }
-        return "With Claude Code 2.1.118 or later, close the host and replace only the DictaFlow hooks in \(AgentVoiceHostInstaller.claudeProfileDirectory().appendingPathComponent("settings.json").path). When upgrading, carry over the old server settings, approvals, and disabled state before removing its dictaflow entry. Check for workspace overrides before restarting."
+        return "With Claude Code 2.1.118 or later, close the host and replace only the Agent Voice hooks in \(AgentVoiceHostInstaller.claudeProfileDirectory().appendingPathComponent("settings.json").path). When upgrading, carry over the old server settings, approvals, and disabled state before removing its dictaflow entry. Check for workspace overrides before restarting."
     }
 
     private static func setupCopyKey(_ host: Host) -> String { "setup-\(host.rawValue)" }
