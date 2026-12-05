@@ -236,10 +236,12 @@ do {
         let synthesis = Task { try await runtime.synthesize(String(repeating: "This long speech will be interrupted. ", count: 40)) }
         defer { synthesis.cancel() }
         let inFlightDeadline = ContinuousClock.now.advanced(by: .seconds(10))
-        while !(await runtime.isSynthesisRequestInFlight), ContinuousClock.now < inFlightDeadline {
+        var sawInFlight = await runtime.isSynthesisRequestInFlight
+        while !sawInFlight, ContinuousClock.now < inFlightDeadline {
             try await Task.sleep(for: .milliseconds(20))
+            sawInFlight = await runtime.isSynthesisRequestInFlight
         }
-        guard await runtime.isSynthesisRequestInFlight else {
+        guard sawInFlight else {
             throw VoiceError.unavailable("No TTS request was in flight before the cancellation check.")
         }
         let cancellationStart = ContinuousClock.now
