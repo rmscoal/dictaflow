@@ -174,8 +174,9 @@ Run `swift test --package-path Packages/AgentVoice` for contract, storage, migra
 `LiquidSpeechTests` and `LiquidSpeechTextTests` additionally cover cleanup of Markdown/links/code, literal punctuation and file identity, fallback references, bounded announced previews, abbreviations and decimals, paragraph boundaries, oversized clauses, grapheme-safe splitting, language selection and rejection, sample-preserving WAV assembly, boundary silence, aggregate limits, whole-response deadlines, and cancellation/failure between chunks. Store tests check that a non-compliant long rendition is accepted once and retained verbatim through automatic and manual playback admission. An opt-in real-model check uses existing pinned fixtures, writes synthetic audio under `.build/liquid-speech-check`, checks model retirement and cancellation, and plays nothing:
 
 ```sh
-DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 swift test --package-path Packages/AgentVoice \
-  --filter LiquidSpeechIntegrationTests
+DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 \
+  DICTAFLOW_LIQUID_TEST_RUNTIME_DIR="$PWD/.build/DerivedData/Build/Products/Debug/Omdo Dev.app/Contents/MacOS" \
+  swift test --package-path Packages/AgentVoice --filter LiquidSpeechIntegrationTests
 ```
 
 This check does not download models. Transcribe its WAVs with an independent recognizer and listen to them before claiming wording fidelity or better intonation. Automated ASR and waveform checks cannot establish subjective voice quality.
