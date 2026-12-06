@@ -222,7 +222,7 @@ struct MCPBridgeTests {
         defer { server.stop(); try? FileManager.default.removeItem(at: root) }
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let process = Process()
-        process.executableURL = package.appendingPathComponent(".build/debug/dictaflow-mcp")
+        process.executableURL = package.appendingPathComponent(".build/debug/omdo-mcp")
         process.arguments = ["--app-id", "com.dictaflow.dev", "--installation-id", UUID().uuidString,
                              "--host", "codex", "--socket-path", socket.path]
         let input = Pipe(); let output = Pipe()
@@ -295,7 +295,7 @@ struct MCPBridgeTests {
         defer { server.stop(); try? FileManager.default.removeItem(at: root) }
         let process = Process()
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        process.executableURL = package.appendingPathComponent(".build/debug/dictaflow-mcp")
+        process.executableURL = package.appendingPathComponent(".build/debug/omdo-mcp")
         process.arguments = ["--app-id", "com.dictaflow.dev", "--installation-id", UUID().uuidString, "--host", "fixture", "--socket-path", socket.path]
         let input = Pipe(); let output = Pipe()
         process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice

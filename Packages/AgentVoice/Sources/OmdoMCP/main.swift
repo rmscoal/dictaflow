@@ -26,7 +26,7 @@ do {
     // arguments are never trusted here. Always exits 0 so the host continues.
     if let event = argument("--hook-event") {
         guard !event.isEmpty, let host = argument("--host"), !host.isEmpty else {
-            FileHandle.standardError.write(Data("dictaflow-mcp --hook-event requires an event name and --host\n".utf8))
+            FileHandle.standardError.write(Data("omdo-mcp --hook-event requires an event name and --host\n".utf8))
             exit(0)
         }
         if let answer = HookGuard.response(event: event, host: host, stdin: readHookStdin() ?? Data()) {
@@ -37,11 +37,11 @@ do {
     guard let appID = argument("--app-id"), ["com.dictaflow", "com.dictaflow.dev"].contains(appID),
           let installation = argument("--installation-id").flatMap(UUID.init(uuidString:)),
           let host = argument("--host"), !host.isEmpty else {
-        throw VoiceError.unavailable("Usage: dictaflow-mcp --app-id com.dictaflow[.dev] --installation-id UUID --host codex|claude|muse")
+        throw VoiceError.unavailable("Usage: omdo-mcp --app-id com.dictaflow[.dev] --installation-id UUID --host codex|claude|muse")
     }
     let socketURL = argument("--socket-path").map { URL(fileURLWithPath: $0) } ?? VoicePaths.socketURL(appID: appID)
     let adapter = VoiceAdapter(client: LocalVoiceClient(socketURL: socketURL), installationID: installation, host: host)
-    let server = Server(name: "dictaflow-agent-voice", version: "0.1.0", capabilities: .init(tools: .init()))
+    let server = Server(name: "omdo-mcp", version: "0.1.0", title: "Omdo MCP", capabilities: .init(tools: .init()))
     await server.withMethodHandler(ListTools.self) { _ in
         let properties: Value = .object([
             "session_id": ["type": "string", "description": "Stable native host session ID."],

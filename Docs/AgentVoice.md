@@ -61,13 +61,13 @@ The updated Dev app was installed under `/Applications`, with the previous app p
 
 ## Setup and host boundaries
 
-The **Connections** section in General registers the bundled helper under the host alias `omdo`. Close the target host before choosing **Set up**, **Update**, or **Recover setup**. Codex, Muse Code, and Claude Code can update an app-owned user-level registration. Claude Code provides manual instructions for a first-time setup, project-scoped entries, and profiles with conflicting registrations. Other hosts use manual setup. A configured connection requires a new host session. In Codex, use `/hooks` to review and trust the changed hooks.
+The **Connections** section in General registers the bundled `omdo-mcp` helper under the host alias `omdo`. The helper advertises itself as **Omdo MCP**. Close the target host before choosing **Set up**, **Update**, or **Recover setup**. Codex, Muse Code, and Claude Code can update an app-owned user-level registration. Claude Code provides manual instructions for a first-time setup, project-scoped entries, and profiles with conflicting registrations. Other hosts use manual setup. A configured connection requires a new host session. In Codex, use `/hooks` to review and trust the changed hooks.
 
-An upgrade adopts the old `dictaflow` registration when its command is the bundled `dictaflow-mcp` helper inside any DictaFlow or Omdo app bundle, release or Dev; the recorded app, installation, and host arguments are then rewritten to the current installation, since they change across the rename and between installs. Codex uses the effective user profile, including `CODEX_HOME`. The rename carries across existing settings and per-tool approvals when the built-in editor can update the registration, including supported inline tables and dotted keys. A fresh Codex registration includes `default_tools_approval_mode = "approve"`. Muse Code honors `XDG_CONFIG_HOME`, preserves the enabled flag, and changes the registration and guard in one settings write. A Codex config form the built-in editor cannot safely edit falls back to the Codex CLI removing the old entries from an isolated copy, and the result is still written through the journaled migration; that path does not preserve per-tool approvals attached to the removed entry. The fallback decodes each existing managed entry through the CLI and removes it only when its command is an owned helper; a helper path elsewhere in the file is not ownership evidence, and an entry whose ownership cannot be established leaves the profile unchanged. When both `dictaflow` and `omdo` are registered, the fallback preserves both and reports a collision for manual resolution. The fallback keeps unrelated server registrations and the managed registration’s disabled state. If the fallback finds an `enabled_tools` or `disabled_tools` filter on the managed registration, setup requires manual migration so the filter is preserved. A genuinely foreign helper, an ownership conflict, or a custom hook that references either alias requires manual review, including Codex hooks defined in `config.toml`. Keep one managed Omdo registration per profile. Use different host profiles to connect Dev and release independently where the host supports profiles.
+The app includes a compatibility symlink at the old `dictaflow-mcp` path. **Set up** or **Update** moves app-owned registrations and hooks to `omdo-mcp`, including existing registrations already named `omdo`. It also adopts old `dictaflow` registrations that point to a bundled helper inside a DictaFlow or Omdo app bundle, release or Dev, and refreshes the installation arguments. Codex uses the effective user profile, including `CODEX_HOME`. The rename carries across existing settings and per-tool approvals when the built-in editor can update the registration, including supported inline tables and dotted keys. A fresh Codex registration includes `default_tools_approval_mode = "approve"`. Muse Code honors `XDG_CONFIG_HOME`, preserves the enabled flag, and changes the registration and guard in one settings write. A Codex config form the built-in editor cannot safely edit falls back to the Codex CLI removing the old entries from an isolated copy, and the result is still written through the journaled migration; that path does not preserve per-tool approvals attached to the removed entry. The fallback decodes each existing managed entry through the CLI and removes it only when its command is an owned helper; a helper path elsewhere in the file is not ownership evidence, and an entry whose ownership cannot be established leaves the profile unchanged. When both `dictaflow` and `omdo` are registered, the fallback preserves both and reports a collision for manual resolution. The fallback keeps unrelated server registrations and the managed registration’s disabled state. If the fallback finds an `enabled_tools` or `disabled_tools` filter on the managed registration, setup requires manual migration so the filter is preserved. A genuinely foreign helper, an ownership conflict, or a custom hook that references either alias requires manual review, including Codex hooks defined in `config.toml`. Keep one managed Omdo registration per profile. Use different host profiles to connect Dev and release independently where the host supports profiles.
 
 For Claude Code, **Update** renames the owned user-level server in `~/.claude.json` and updates the voice hooks in `~/.claude/settings.json` together. Omdo honors `CLAUDE_CONFIG_DIR` when it is set in the app's environment. It carries over the registration's fields, user-level tool permissions, and per-project disable choices stored in the profile. Custom hooks with matchers such as `mcp__dictaflow.*` require manual review before updating. Use manual setup if a user-level `allowedMcpServers` or `deniedMcpServers` rule could match differently after the name, executable, or arguments change. Review project files that reference the old alias before restarting.
 
-For manual migration, close sessions using the affected profile. Rename the old registration and its policy references in the same scope, update the executable path and arguments using the app’s snippet, replace only the related lifecycle hooks and command guard, and review workspace overrides before restarting. Preserve explicit approvals and disabled state. The helper binary and the server’s protocol identity are stable. Only the host alias and host-qualified tool names change.
+For manual migration, close sessions using the affected profile. Rename the old registration and its policy references in the same scope, update the executable path and arguments using the app’s snippet, replace only the related lifecycle hooks and command guard, and review workspace overrides before restarting. Preserve explicit approvals and disabled state. Use the current `omdo-mcp` path from the app’s snippet. Existing `omdo` registrations retain their alias and tool identifiers when the helper path changes.
 
 Codex's hooks can supply native session and turn IDs. Claude Code has different event fields and requires its own configuration. Other MCP hosts need a lifecycle integration or manual playback; do not assume they implement Codex hooks. Lifecycle setup and supported versions must be checked using isolated host fixtures before claiming end-to-end support.
 
@@ -174,8 +174,9 @@ Run `swift test --package-path Packages/AgentVoice` for contract, storage, migra
 `LiquidSpeechTests` and `LiquidSpeechTextTests` additionally cover cleanup of Markdown/links/code, literal punctuation and file identity, fallback references, bounded announced previews, abbreviations and decimals, paragraph boundaries, oversized clauses, grapheme-safe splitting, language selection and rejection, sample-preserving WAV assembly, boundary silence, aggregate limits, whole-response deadlines, and cancellation/failure between chunks. Store tests check that a non-compliant long rendition is accepted once and retained verbatim through automatic and manual playback admission. An opt-in real-model check uses existing pinned fixtures, writes synthetic audio under `.build/liquid-speech-check`, checks model retirement and cancellation, and plays nothing:
 
 ```sh
-DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 swift test --package-path Packages/AgentVoice \
-  --filter LiquidSpeechIntegrationTests
+DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 \
+  DICTAFLOW_LIQUID_TEST_RUNTIME_DIR="$PWD/.build/DerivedData/Build/Products/Debug/Omdo Dev.app/Contents/MacOS" \
+  swift test --package-path Packages/AgentVoice --filter LiquidSpeechIntegrationTests
 ```
 
 This check does not download models. Transcribe its WAVs with an independent recognizer and listen to them before claiming wording fidelity or better intonation. Automated ASR and waveform checks cannot establish subjective voice quality.
@@ -198,13 +199,13 @@ The evidence below predates automatic playback and is retained as historical run
 - `LFM3-Audio-2B-Q4_K_M.gguf`, 1,099,626,016 bytes, SHA-256 `9a773289bd321ed879cd3a76545f6aca506e403851a45fb315420aee45625be2`.
 - `mmproj-LFM3-Audio-2B-Q8_0.gguf`, 303,811,840 bytes, SHA-256 `2b6648b1fd48af16aa0877b0592b144d15070783673e038a379fdbc51d40e365`.
 - llama.cpp `b11960`, commit `8642541b255bfb5dc39cd351a178be09013a55d6`; arm64 archive SHA-256 `58e5a5e1d7c2bf66cedd9c29e0323f3e570660a70a1e2156d32eed08f4cc1e3c`.
-- Refinement stays on `b9627`; audio runtime/dylibs are isolated in `Contents/MacOS/AudioRuntime`.
+- Refinement and Liquid share the bundled executable and libraries in `Contents/MacOS`. Each worker starts its own process with its own models, arguments, loopback port, and shutdown behavior. Both app targets stage the arm64 runtime through `script/ensure_llama_server.sh`.
 - MCP Swift SDK `0.12.1`; `0.11.0` failed Swift 6.3.1 concurrency compilation. GRDB remains `7.11.1`.
 - `AgentVoiceMCP/InitializationCompatibilityTransport` ignores unsupported non-string experimental client capability metadata during initialization, working around [upstream issue #287](https://github.com/modelcontextprotocol/swift-sdk/issues/287). This helper does not implement those extensions. All tool payloads and non-initialization messages pass through unchanged; the official SDK still owns JSON-RPC, validation, transport framing, and server lifecycle. Remove this narrow adapter when a tested upstream release fixes the decoder.
 
 llama-server's [`/tts`](https://github.com/ggml-org/llama.cpp/blob/8642541b255bfb5dc39cd351a178be09013a55d6/tools/server/README.md) performs synthesis without a separate `llama-tts` executable. ASR sends WAV to `/v1/chat/completions` with an ASR instruction. Recorded `.m4a` is decoded to mono 16 kHz WAV. TTS selects language locally and sends the user’s selected voice. Downloads use checksum verification and staged installation. The bundled LFM Open License terms apply to separately downloaded models.
 
-Measured 2026-11-01 on M2 Pro, 16 GB, macOS 26.6.2, Xcode 26.4.1 / Swift 6.3.1:
+Measured 2026-11-01 using Liquid on `b11960` and refinement on `b9627`, on M2 Pro, 16 GB, macOS 26.6.2, Xcode 26.4.1 / Swift 6.3.1:
 
 | Synthetic fixture | TTS including startup | ASR | Cancellation to observed exit |
 | --- | --- | --- | --- |
@@ -217,14 +218,21 @@ The second run benefits from filesystem/driver caches. Combined sampled RSS was 
 
 ```sh
 swift test --package-path Packages/AgentVoice
-bash script/ensure_audio_runtime.sh .build/liquid-runtime/bin
-swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures"
 xcodebuild -project DictaFlow.xcodeproj -scheme "DictaFlow Dev" \
   -configuration Debug -derivedDataPath .build/DerivedData test
+RUNTIME_DIR="$PWD/.build/DerivedData/Build/Products/Debug/Omdo Dev.app/Contents/MacOS"
+swift run --package-path Packages/AgentVoice dictaflow-audio-check \
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures"
 ```
 
-The explicit audio check downloads 1.4 GB of pinned weights, writes a synthetic WAV/report under `.build`, and plays nothing. Unit tests do not download models, request the microphone, insert text, or play sound.
+The audio check reuses or downloads 1.4 GB of checksum-pinned weights, writes a synthetic WAV and report under `.build`, and plays nothing. The report records the bundled server's version and the time from cancelling an in-flight TTS request to observed process exit. Set `RUNTIME_DIR` to the exported Release app's `Contents/MacOS` to check that bundle too.
+
+To run the optional real-model package tests with the verified assets from the audio check:
+
+```sh
+DICTAFLOW_RUN_LIQUID_SPEECH_CHECKS=1 DICTAFLOW_LIQUID_TEST_RUNTIME_DIR="$RUNTIME_DIR" \
+  swift test --package-path Packages/AgentVoice --filter LiquidSpeechIntegrationTests
+```
 
 ### Stage diagnostics
 
@@ -234,14 +242,14 @@ To measure six seeded fresh-process TTS runs with existing verified fixtures, wi
 
 ```sh
 swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures" --tts-benchmark
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures" --tts-benchmark
 ```
 
 To compare a candidate server setting against the production default in randomized paired order:
 
 ```sh
 swift run --package-path Packages/AgentVoice dictaflow-audio-check \
-  "$PWD/.build/liquid-runtime/bin" "$PWD/.build/agentvoice-fixtures" \
+  "$RUNTIME_DIR" "$PWD/.build/agentvoice-fixtures" \
   --tts-benchmark --runs 6 --compare threads10
 ```
 

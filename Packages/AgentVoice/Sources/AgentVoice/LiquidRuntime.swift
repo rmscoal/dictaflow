@@ -65,6 +65,7 @@ public struct LiquidRuntimeConfiguration: Sendable {
 public actor LiquidRuntime: LiquidRuntimeProtocol {
     public private(set) var lastSynthesisTimings: LiquidSynthesisTimings?
     public private(set) var lastStopSeconds: Double = 0
+    package private(set) var isSynthesisRequestInFlight = false
     private let logger = Logger(subsystem: "com.dictaflow.agentvoice", category: "LiquidRuntime")
     private let executable: URL
     private let assets: LiquidAssets
@@ -125,6 +126,8 @@ public actor LiquidRuntime: LiquidRuntimeProtocol {
         let payload = Self.ttsPayload(text: chunk.text, seed: configuration.ttsSeed, language: chunk.language,
                                       voice: voice, englishAccent: englishAccent)
         let started = ContinuousClock.now
+        isSynthesisRequestInFlight = true
+        defer { isSynthesisRequestInFlight = false }
         let response = try await post(endpoint.appendingPathComponent("tts"), payload: payload,
                                       maxBytes: LiquidSpeechAudio.maxBytes - synthesisRequests.bytes, deadline: deadline,
                                       timeoutError: VoiceError.unavailable("Agent speech exceeded its 60-second synthesis budget. Use a shorter spoken response."))

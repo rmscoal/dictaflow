@@ -6,7 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     products: [
         .library(name: "AgentVoice", targets: ["AgentVoice"]),
-        .executable(name: "dictaflow-mcp", targets: ["DictaFlowMCP"]),
+        .executable(name: "omdo-mcp", targets: ["OmdoMCP"]),
         .executable(name: "dictaflow-audio-check", targets: ["AudioCheck"])
     ],
     dependencies: [
@@ -17,7 +17,7 @@ let package = Package(
     targets: [
         .target(name: "AgentVoice", dependencies: [.product(name: "GRDB", package: "GRDB.swift")]),
         .target(name: "AgentVoiceMCP", dependencies: ["AgentVoice", .product(name: "MCP", package: "swift-sdk"), .product(name: "Logging", package: "swift-log")]),
-        .executableTarget(name: "DictaFlowMCP", dependencies: ["AgentVoiceMCP"]),
+        .executableTarget(name: "OmdoMCP", dependencies: ["AgentVoiceMCP"]),
         .executableTarget(name: "AudioCheck", dependencies: ["AgentVoice"]),
         .testTarget(name: "AgentVoiceTests", dependencies: ["AgentVoice", "AgentVoiceMCP", .product(name: "MCP", package: "swift-sdk")])
     ]
