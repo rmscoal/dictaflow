@@ -29,6 +29,7 @@ final class DictaFlowAppState: ObservableObject {
     private var agentVoiceModelObservation: AnyCancellable?
     private var agentVoiceOverlay: AgentVoiceOverlayCoordinator?
     private var recordingAudioLease: UUID?
+    private var recordingInferenceLease: UUID?
     @Published private(set) var isMainWindowVisible = false
     @Published private(set) var isSettingsWindowVisible = false
     @Published private(set) var appAppearance: AppAppearance
@@ -134,6 +135,15 @@ final class DictaFlowAppState: ObservableObject {
     private let modelDownloadService: ModelDownloadServiceProtocol
     private let whisperService: WhisperServiceProtocol
     private let transcriptRefinementService: TranscriptRefinementServiceProtocol
+    private let textRuntime: LlamaTextRuntime?
+    private let inferenceCoordinator = LocalInferenceCoordinator()
+    private var inferenceMemoryPressure: (any DispatchSourceMemoryPressure)?
+    private var inferencePressureRevision = 0
+    private(set) var localChat: LocalChatService?
+    private var localChatShutdown: Task<Void, Never>?
+    private var needsSequentialInference: Bool {
+        ProcessInfo.processInfo.physicalMemory <= 8 * 1_073_741_824
+    }
     private let refinementPromptStore: RefinementPromptStoreProtocol
     private let textInsertionService: TextInsertionServiceProtocol
     private let localNotificationService: LocalNotificationServiceProtocol
@@ -178,6 +188,7 @@ final class DictaFlowAppState: ObservableObject {
 
     convenience init(paths: ApplicationSupportPaths, stores: ApplicationSupportMigration.Stores) {
         let audioRecorder = SystemAudioRecorderService()
+        let runtime = LlamaTextRuntime()
         self.init(
             settingsStore: UserDefaultsSettingsStore(),
             permissionService: SystemPermissionService(),
@@ -187,13 +198,14 @@ final class DictaFlowAppState: ObservableObject {
             hotkeyService: CarbonHotkeyService(),
             modelDownloadService: WhisperModelDownloadService(modelsDirectoryURL: paths.sharedModels),
             whisperService: WhisperCPPService(),
-            transcriptRefinementService: LlamaCLITranscriptRefinementService(),
+            transcriptRefinementService: LlamaCLITranscriptRefinementService(runtime: runtime),
             refinementPromptStore: FileRefinementPromptStore(directoryURL: paths.current.appendingPathComponent("Prompts")),
             textInsertionService: SystemTextInsertionService(),
             localNotificationService: UserLocalNotificationService(),
             appUpdateService: GitHubReleaseUpdateService(),
             historyStore: stores.history,
-            applicationSupportPaths: paths
+            applicationSupportPaths: paths,
+            textRuntime: runtime
         )
         // Hosted tests use isolated coordinator fixtures. Do not bind the user's socket
         // or recover/cancel speech from a separately running installed Dev app.
@@ -206,13 +218,25 @@ final class DictaFlowAppState: ObservableObject {
                 self?.toggleDictation()
             }
         }
-        agentVoice?.prepareSpeechResources = { [weak self] in
-            guard let self else { return }
-            await self.whisperService.unloadModel()
-            guard !Task.isCancelled else { return }
-            self.stopRefinement()
-            await self.refinementShutdownTask?.value
+        localChat = LocalChatService(
+            store: LocalChatStore(directory: paths.current.appendingPathComponent("Chat", isDirectory: true)),
+            runtime: runtime, coordinator: inferenceCoordinator, modelDownloads: modelDownloadService
+        ) { [weak self] in
+            guard let self else { throw CancellationError() }
+            try await self.agentVoice?.waitForForegroundResources()
+            if self.needsSequentialInference { await self.whisperService.unloadModel() }
         }
+        inferenceCoordinator.cancelChat = { [weak self] in self?.localChat?.stop() }
+        inferenceCoordinator.wakeVoice = { [weak self] in self?.agentVoice?.resumeQueuedSpeech() }
+        agentVoice?.reserveSpeechResources = { [weak inferenceCoordinator] in inferenceCoordinator?.reserveVoice() }
+        agentVoice?.releaseSpeechResources = { [weak inferenceCoordinator] in inferenceCoordinator?.releaseVoice($0) }
+        agentVoice?.prepareSpeechResources = { [weak self] in
+            guard let self else { throw CancellationError() }
+            await self.whisperService.unloadModel()
+            try Task.checkCancellation()
+            try await runtime.retireForSpeech(interruptChat: false)
+        }
+        observeInferenceMemoryPressure()
         applyInitialVoiceHistoryRetention()
     }
 
@@ -232,7 +256,8 @@ final class DictaFlowAppState: ObservableObject {
         appUpdateService: AppUpdateChecking,
         historyStore: HistoryStoreProtocol? = nil,
         agentVoice: AgentVoiceCoordinator? = nil,
-        applicationSupportPaths: ApplicationSupportPaths? = nil
+        applicationSupportPaths: ApplicationSupportPaths? = nil,
+        textRuntime: LlamaTextRuntime? = nil
     ) {
         var initialRefinementConfiguration = settingsStore.refinementConfiguration
         if initialRefinementConfiguration.writingStyleVersion == 0 {
@@ -274,6 +299,7 @@ final class DictaFlowAppState: ObservableObject {
         self.modelDownloadService = modelDownloadService
         self.whisperService = whisperService
         self.transcriptRefinementService = transcriptRefinementService
+        self.textRuntime = textRuntime
         self.refinementPromptStore = refinementPromptStore
         self.textInsertionService = textInsertionService
         self.localNotificationService = localNotificationService
@@ -788,6 +814,7 @@ final class DictaFlowAppState: ObservableObject {
 
     func canDeleteRefinementModel(_ model: RefinementModelDescriptor) -> Bool {
         !refinementSettingsLocked && !isDownloadingRefinementModel(model)
+            && localChat?.protectedModels.contains(model) != true
             && (model != refinementConfiguration.model || !RefinementModelDescriptor.allCases.contains(model))
             && installedLocalModelFiles.contains {
                 $0.category == .refinement && $0.modelIdentifier == model.modelIdentifier
@@ -795,7 +822,10 @@ final class DictaFlowAppState: ObservableObject {
     }
 
     var unusedLocalModelFiles: [LocalModelFile] {
-        installedLocalModelFiles.filter { !isActiveLocalModelFile($0) }
+        installedLocalModelFiles.filter { file in
+            !isActiveLocalModelFile(file) &&
+                !activeRefinementDownloadTokens.keys.contains { $0.modelIdentifier == file.modelIdentifier }
+        }
     }
 
     var canReviewUnusedModelDeletion: Bool {
@@ -809,7 +839,7 @@ final class DictaFlowAppState: ObservableObject {
             return "No local model files are stored yet."
         }
 
-        let unusedFiles = installedFiles.filter { !isActiveLocalModelFile($0) }
+        let unusedFiles = unusedLocalModelFiles
 
         guard !unusedFiles.isEmpty else {
             return "Only active local models are stored."
@@ -842,6 +872,7 @@ final class DictaFlowAppState: ObservableObject {
         if RefinementModelDescriptor.allCases.contains(refinementConfiguration.model) {
             identifiers.insert(refinementConfiguration.model.modelIdentifier)
         }
+        if let chatModels = localChat?.protectedModels { identifiers.formUnion(chatModels.map(\.modelIdentifier)) }
         return identifiers
     }
 
@@ -1527,7 +1558,7 @@ final class DictaFlowAppState: ObservableObject {
         }
     }
 
-    private func prewarmRefinementModel(forceEnabled: Bool = false) {
+    private func prewarmRefinementModel(forceEnabled: Bool = false, duringRecording: Bool = false) {
         guard !isTerminating, (refinementConfiguration.isEnabled || forceEnabled), isSelectedRefinementModelPrepared,
               refinementPreparationTask == nil else { return }
         let model = refinementConfiguration.model
@@ -1552,7 +1583,7 @@ final class DictaFlowAppState: ObservableObject {
                 throw TranscriptRefinementServiceError.failedToRun("The model could not be verified. Remove it and download it again from Refinement.")
             }
             try Task.checkCancellation()
-            try await transcriptRefinementService.prepare(modelURL: modelURL)
+            try await transcriptRefinementService.prepare(modelURL: modelURL, forDictation: duringRecording)
             try Task.checkCancellation()
             return modelURL
         }
@@ -1774,6 +1805,7 @@ final class DictaFlowAppState: ObservableObject {
     }
 
     func downloadRefinementModel(_ model: RefinementModelDescriptor) {
+        guard !isDeletingModel else { return }
         guard isRefinementModelSupported(model) else {
             setPreservedStatusMessage(unsupportedRefinementModelMessage(for: model))
             return
@@ -2046,8 +2078,10 @@ final class DictaFlowAppState: ObservableObject {
         if let model { configuration.model = model; configuration.recognitionProvider = .whisper }
         processingHistoryID = id
         isHistoryProcessing = true
+        let inferenceLease = inferenceCoordinator.beginDictation()
         historyRetryTask = Task { [weak self] in
             guard let self else { return }
+            defer { inferenceCoordinator.endDictation(inferenceLease) }
             await history.stopPlayback()
             var acquired = false
             do {
@@ -2096,8 +2130,10 @@ final class DictaFlowAppState: ObservableObject {
         let previousLatestRefinementID = history.refinements.first?.id
         processingHistoryID = id
         isHistoryProcessing = true
+        let inferenceLease = inferenceCoordinator.beginDictation()
         historyRetryTask = Task { [weak self] in
             guard let self else { return }
+            defer { inferenceCoordinator.endDictation(inferenceLease) }
             await history.stopPlayback()
             var acquired = false
             do {
@@ -2242,6 +2278,24 @@ final class DictaFlowAppState: ObservableObject {
         }
     }
 
+    private func deleteModelFiles(_ files: [LocalModelFile]) async throws -> Int64 {
+        let textFiles = files.filter { $0.category == .refinement }
+        let urls = textFiles.map(\.fileURL)
+        let identifiers = Set(textFiles.map(\.modelIdentifier))
+        let models = Set(RefinementModelDescriptor.storedModels.filter { identifiers.contains($0.modelIdentifier) })
+        try localChat?.reserveDeletion(models)
+        defer { localChat?.releaseDeletion(models) }
+        try await textRuntime?.reserveDeletion(of: urls)
+        do {
+            let count = try await modelDownloadService.deleteModelFiles(files)
+            await textRuntime?.releaseDeletion(of: urls)
+            return count
+        } catch {
+            await textRuntime?.releaseDeletion(of: urls)
+            throw error
+        }
+    }
+
     func deleteUnusedModelFiles(matching candidates: [LocalModelFile]) {
         guard !refinementSettingsLocked else {
             setPreservedStatusMessage("Wait until the current recording, transcription, or refinement server startup finishes before deleting models.")
@@ -2265,15 +2319,23 @@ final class DictaFlowAppState: ObservableObject {
 
             do {
                 await self.refinementShutdownTask?.value
-                let deletedByteCount = try await self.modelDownloadService.deleteModelFiles(filesToDelete)
+                let unusedIdentifiers = Set(self.unusedLocalModelFiles.map(\.modelIdentifier))
+                let eligibleFiles = filesToDelete.filter { unusedIdentifiers.contains($0.modelIdentifier) }
+                guard !eligibleFiles.isEmpty else {
+                    self.isDeletingModel = false
+                    self.setPreservedStatusMessage("No unused local models are available to delete.")
+                    self.updateStatusMessage()
+                    return
+                }
+                let deletedByteCount = try await self.deleteModelFiles(eligibleFiles)
 
-                if filesToDelete.contains(where: { $0.category == .refinement }) {
+                if eligibleFiles.contains(where: { $0.category == .refinement }) {
                     await transcriptRefinementService.reloadModels()
                 }
 
                 await MainActor.run {
                     self.isDeletingModel = false
-                    let fileCount = filesToDelete.count
+                    let fileCount = eligibleFiles.count
                     self.setPreservedStatusMessage("Deleted \(fileCount) unused \(fileCount == 1 ? "model" : "models") and freed \(self.formattedLocalModelSize(deletedByteCount)).", issueTitle: "Model cleanup complete", severity: .information)
                     self.updateStatusMessage()
                     self.refreshInstalledLocalModelFiles()
@@ -2300,6 +2362,11 @@ final class DictaFlowAppState: ObservableObject {
             return
         }
 
+        guard localChat?.selectedModel != model else {
+            setPreservedStatusMessage("Choose another model in Local Chat before removing this one.")
+            return
+        }
+
         guard !isDownloadingRefinementModel(model) else {
             setPreservedStatusMessage("Cancel the model download before removing it.")
             return
@@ -2323,7 +2390,7 @@ final class DictaFlowAppState: ObservableObject {
 
             do {
                 await self.refinementShutdownTask?.value
-                let deletedByteCount = try await self.modelDownloadService.deleteModelFiles([file])
+                let deletedByteCount = try await self.deleteModelFiles([file])
                 await transcriptRefinementService.reloadModels()
 
                 await MainActor.run {
@@ -2422,6 +2489,12 @@ final class DictaFlowAppState: ObservableObject {
 
     func prepareForTermination() {
         isTerminating = true
+        inferenceMemoryPressure?.cancel()
+        inferenceCoordinator.shutdown()
+        localChatShutdown = Task { [localChat, textRuntime] in
+            await localChat?.shutdown()
+            await textRuntime?.shutdown()
+        }
         agentVoice?.shutdown()
         historyRetryTask?.cancel()
         history.shutdown()
@@ -2441,6 +2514,7 @@ final class DictaFlowAppState: ObservableObject {
     }
 
     func waitForRefinementShutdown() async {
+        await localChatShutdown?.value
         await refinementShutdownTask?.value
         await agentVoice?.waitForShutdown()
     }
@@ -2748,7 +2822,8 @@ final class DictaFlowAppState: ObservableObject {
     private func warmupWhisperEncoder(for model: WhisperModelDescriptor) async {
         guard model == whisperConfiguration.model,
               !isWarmingUpWhisperEncoder,
-              isWhisperPipelineIdle else {
+              isWhisperPipelineIdle,
+              let inferenceLease = inferenceCoordinator.reserveMaintenance() else {
             return
         }
 
@@ -2756,6 +2831,7 @@ final class DictaFlowAppState: ObservableObject {
         let audioLease = agentVoice?.acquireForeground()
         defer {
             if let audioLease { agentVoice?.releaseForeground(audioLease) }
+            inferenceCoordinator.releaseMaintenance(inferenceLease)
             isWarmingUpWhisperEncoder = false
         }
 
@@ -2768,6 +2844,7 @@ final class DictaFlowAppState: ObservableObject {
 
         do {
             try await agentVoice?.waitForForegroundResources()
+            if needsSequentialInference { try await textRuntime?.retireIdleWorker() }
             let silenceURL = try Self.silentWarmupAudioURL()
             defer {
                 try? FileManager.default.removeItem(at: silenceURL)
@@ -3046,6 +3123,7 @@ final class DictaFlowAppState: ObservableObject {
         updateStatusMessage()
         logger.info("Recording start acknowledged in \((ProcessInfo.processInfo.systemUptime - requestedAt) * 1_000, privacy: .public) ms")
 
+        recordingInferenceLease = inferenceCoordinator.beginDictation()
         let permissionState = await permissionService.requestMicrophonePermissionIfNeeded()
         microphonePermissionState = permissionState
 
@@ -3086,7 +3164,7 @@ final class DictaFlowAppState: ObservableObject {
             resetWhisperIdleTimer()
             if !usesLiquid {
                 prewarmWhisperModel()
-                prewarmRefinementModel()
+                if !needsSequentialInference { prewarmRefinementModel(duringRecording: true) }
             }
             updateStatusMessage()
         } catch {
@@ -3163,6 +3241,8 @@ final class DictaFlowAppState: ObservableObject {
     private func releaseRecordingAudioLease() {
         if let recordingAudioLease { agentVoice?.releaseForeground(recordingAudioLease) }
         recordingAudioLease = nil
+        if let recordingInferenceLease { inferenceCoordinator.endDictation(recordingInferenceLease) }
+        recordingInferenceLease = nil
     }
 
     private func beginRecordingStartFeedback() {
@@ -3287,6 +3367,29 @@ final class DictaFlowAppState: ObservableObject {
         recordingState == .idle && !transcriptionState.isBusy && !textInsertionState.isBusy && !isWarmingUpWhisperEncoder
     }
 
+    private func observeInferenceMemoryPressure() {
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, let event = self.inferenceMemoryPressure?.data else { return }
+                let critical = event.contains(.critical)
+                let evictIdle = critical || event.contains(.warning)
+                self.inferencePressureRevision += 1
+                let revision = self.inferencePressureRevision
+                self.inferenceCoordinator.updateMemoryPressure(critical: critical)
+                Task {
+                    await self.textRuntime?.updateMemoryPressure(critical: critical, evictIdle: evictIdle, revision: revision)
+                    if evictIdle, revision == self.inferencePressureRevision,
+                       self.inferenceCoordinator.foreground.isEmpty, self.isWhisperPipelineIdle {
+                        await self.whisperService.unloadModel()
+                    }
+                }
+            }
+        }
+        inferenceMemoryPressure = source
+        source.resume()
+    }
+
     private func resetWhisperIdleTimer() {
         cancelWhisperIdleTimer()
 
@@ -3332,6 +3435,9 @@ final class DictaFlowAppState: ObservableObject {
 
             do {
                 try await self.agentVoice?.waitForForegroundResources()
+                if self.needsSequentialInference { try await self.textRuntime?.retireForSpeech() }
+                try Task.checkCancellation()
+                guard self.recordingState.isRecording else { return }
                 try await whisperService.prepare(modelURL: modelURL)
             } catch {
                 logger.error("Whisper prewarm failed, transcription will load on demand: \(error.localizedDescription, privacy: .public)")
@@ -3468,6 +3574,8 @@ final class DictaFlowAppState: ObservableObject {
     private func transcribe(capture: DictationCapture, historyID: UUID? = nil, insertResult: Bool = true, configuration override: WhisperConfiguration? = nil, tone: TextTone? = nil, refinementMode: RefinementMode? = nil, vocabulary: VocabularySettings? = nil, retainOnFailure: Bool = false) async {
         let audioLease = agentVoice?.acquireForeground()
         defer { if let audioLease { agentVoice?.releaseForeground(audioLease) } }
+        let inferenceLease = inferenceCoordinator.beginDictation()
+        defer { inferenceCoordinator.endDictation(inferenceLease) }
         let configuration = override ?? whisperConfiguration
         let selectedTone = tone ?? textTone
         let vocabularySnapshot = vocabulary ?? recordingVocabulary
@@ -3508,8 +3616,12 @@ final class DictaFlowAppState: ObservableObject {
         }
 
         do {
-            do { try await agentVoice?.waitForForegroundResources() }
-            catch { keepCapture = true; throw error }
+            do {
+                try await agentVoice?.waitForForegroundResources()
+                if configuration.recognitionProvider == .liquid || needsSequentialInference {
+                    try await textRuntime?.retireForSpeech()
+                }
+            } catch { keepCapture = true; throw error }
             var transcription: WhisperTranscriptionResult
             if configuration.recognitionProvider == .liquid {
                 guard let agentVoice else { throw VoiceError.unavailable("Liquid audio is unavailable.") }
@@ -3680,6 +3792,7 @@ final class DictaFlowAppState: ObservableObject {
         configuration.mode = mode ?? configuration.mode
         let prompt = savedRefinementPromptTemplate(for: configuration.mode)
         let effectivePrompt = RefinementPromptTemplate.renderedInstructions(from: prompt, whisperTaskMode: transcription.taskMode)
+        if needsSequentialInference { await whisperService.unloadModel() }
         prewarmRefinementModel(forceEnabled: forceEnabled)
         // Persistence yields to the preparation task. Keep its result even if
         // preparation finishes and clears the coordinator's in-flight handle.
@@ -3695,6 +3808,7 @@ final class DictaFlowAppState: ObservableObject {
             }
             let modelURL = try await preparation.value
             guard !isTerminating else { return transcription }
+            try await agentVoice?.waitForForegroundResources()
             var refinement = try await transcriptRefinementService.refine(
                 transcript: transcription.text,
                 whisperTaskMode: transcription.taskMode,
@@ -3746,7 +3860,9 @@ final class DictaFlowAppState: ObservableObject {
                 title: "Omdo refinement failed",
                 body: "Using the transcript with your selected tone instead."
             )
-            showMainWindowPage(forceEnabled ? .history : .dictation)
+            if !(error is LocalInferenceError) {
+                showMainWindowPage(forceEnabled ? .history : .dictation)
+            }
             updateStatusMessage()
             return failedTranscription
         }

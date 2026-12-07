@@ -128,8 +128,8 @@ final class RefinementLifecycleTests: XCTestCase {
         async let first: Void = service.stop()
         async let second: Void = service.stop()
         _ = await (first, second)
-        XCTAssertGreaterThanOrEqual(started.duration(to: .now), .seconds(3))
-        XCTAssertLessThan(started.duration(to: .now), .seconds(5))
+        XCTAssertGreaterThanOrEqual(started.duration(to: .now), .milliseconds(700))
+        XCTAssertLessThan(started.duration(to: .now), .seconds(2))
         XCTAssertEqual(Darwin.kill(pid, 0), -1, "The owned runtime must actually exit")
         XCTAssertEqual(errno, ESRCH)
 
@@ -279,6 +279,131 @@ final class RefinementLifecycleTests: XCTestCase {
         return URLSession(configuration: configuration)
     }
 
+    func testChatCanJoinSlowSameModelPrewarm() async throws {
+        let fixture = try makeRuntime(exitImmediately: false)
+        defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+        RefinementHTTPFixture.reset(loadingResponses: 10)
+        let runtime = LlamaTextRuntime(executableURL: fixture, urlSession: fixtureSession())
+        let model = fixture.appendingPathExtension("gguf")
+        let prewarm = Task { try await runtime.prepare(modelURL: model) }
+        do {
+            try await waitForWorkerProbe()
+            let loadingEndpoint = await runtime.baseURL
+            let started = ContinuousClock.now
+            let chatEndpoint = try await runtime.withModel(model, for: .chat) { $0.baseURL }
+            try await prewarm.value
+            XCTAssertGreaterThan(started.duration(to: .now), .seconds(2))
+            XCTAssertEqual(chatEndpoint, loadingEndpoint)
+        } catch {
+            prewarm.cancel()
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+    }
+
+    func testCriticalPressureCancelsPrewarmAndIgnoresStaleUpdate() async throws {
+        let fixture = try makeRuntime(exitImmediately: false)
+        defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+        RefinementHTTPFixture.reset(loadingResponses: 100)
+        let runtime = LlamaTextRuntime(executableURL: fixture, urlSession: fixtureSession())
+        let model = fixture.appendingPathExtension("gguf")
+        let prewarm = Task { try await runtime.prepare(modelURL: model) }
+        do {
+            try await waitForWorkerProbe()
+            await runtime.updateMemoryPressure(critical: true, evictIdle: true, revision: 1)
+            do {
+                try await prewarm.value
+                XCTFail("Critical pressure must stop an unfinished prewarm.")
+            } catch is CancellationError {}
+            let retired = await runtime.baseURL
+            XCTAssertNil(retired)
+
+            await runtime.updateMemoryPressure(critical: false, evictIdle: false, revision: 3)
+            await runtime.updateMemoryPressure(critical: true, evictIdle: true, revision: 2)
+            RefinementHTTPFixture.reset()
+            try await runtime.prepare(modelURL: model)
+            let recovered = await runtime.baseURL
+            XCTAssertNotNil(recovered)
+        } catch {
+            prewarm.cancel()
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+    }
+
+    private func waitForWorkerProbe() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while RefinementHTTPFixture.healthRequests == 0, .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThan(RefinementHTTPFixture.healthRequests, 0)
+    }
+
+    func testEarlyChatCancellationRetiresWorkerBeforeRefinement() async throws {
+        try await checkChatCancellation(accepted: false)
+    }
+
+    func testUndrainedChatSlotRetiresWorkerBeforeRefinement() async throws {
+        try await checkChatCancellation(accepted: true)
+    }
+
+    private func checkChatCancellation(accepted: Bool) async throws {
+        let fixture = try makeRuntime(exitImmediately: false)
+        defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+        RefinementHTTPFixture.reset()
+        let runtime = LlamaTextRuntime(executableURL: fixture, urlSession: fixtureSession())
+        let model = fixture.appendingPathExtension("gguf")
+        let (started, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let chat = Task {
+            defer { signal.finish() }
+            return try await runtime.withModel(model, for: .chat) { endpoint in
+                if accepted { await endpoint.streamState?.markAccepted() }
+                signal.yield()
+                try await Task.sleep(for: .seconds(30))
+            }
+        }
+        do {
+            var iterator = started.makeAsyncIterator()
+            _ = await iterator.next()
+            let original = await runtime.baseURL
+            let next = try await runtime.withModel(model, for: .refinement) { $0.baseURL }
+            if case .success = await chat.result { XCTFail("The first operation should have been cancelled.") }
+            XCTAssertNotEqual(original, next)
+            XCTAssertEqual(RefinementHTTPFixture.slotRequests > 0, accepted)
+        } catch {
+            chat.cancel()
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+    }
+
+    func testDeletionRetiresIdleWorkerAndBarsNewLease() async throws {
+        let fixture = try makeRuntime(exitImmediately: false)
+        defer { try? FileManager.default.removeItem(at: fixture.deletingLastPathComponent()) }
+        RefinementHTTPFixture.reset()
+        let runtime = LlamaTextRuntime(executableURL: fixture, urlSession: fixtureSession())
+        let model = fixture.appendingPathExtension("gguf")
+        do {
+            try await runtime.prepare(modelURL: model)
+            try await runtime.reserveDeletion(of: [model])
+            let retired = await runtime.baseURL
+            XCTAssertNil(retired)
+            do {
+                _ = try await runtime.withModel(model, for: .chat) { $0.baseURL }
+                XCTFail("A reserved artifact must not be reloaded.")
+            } catch LocalInferenceError.busy {}
+            await runtime.releaseDeletion(of: [model])
+            try await runtime.prepare(modelURL: model)
+        } catch {
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+    }
+
     private func makeRuntime(exitImmediately: Bool, ignoresTermination: Bool = false) throws -> URL {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -308,6 +433,8 @@ private final class RefinementHTTPFixture: URLProtocol {
     private static var echo = false
     private static var failAfter: Int?
     private static var chats = 0
+    private static var slots = 0
+    static var slotRequests: Int { lock.withLock { slots } }
     private static var correctDate = false
     private static var numberItems = false
     private static var history: [[[String: String]]] = []
@@ -329,6 +456,7 @@ private final class RefinementHTTPFixture: URLProtocol {
             self.echo = echo
             self.failAfter = failAfter
             chats = 0
+            slots = 0
             self.correctDate = correctDate
             self.numberItems = numberItems
             history = []
@@ -374,6 +502,9 @@ private final class RefinementHTTPFixture: URLProtocol {
                 let payload = try? JSONSerialization.jsonObject(with: requestBody()) as? [String: Any]
                 let text = payload?["content"] as? String ?? ""
                 return (200, ["tokens": Array(repeating: 1, count: text.count)])
+            case "/slots":
+                Self.slots += 1
+                return (503, [:])
             case "/props": return (200, ["is_sleeping": Self.sleeping])
             case "/completion":
                 let payload = try? JSONSerialization.jsonObject(with: requestBody()) as? [String: Any]

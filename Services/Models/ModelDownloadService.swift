@@ -689,6 +689,7 @@ actor WhisperModelDownloadService: ModelDownloadServiceProtocol {
             var hasher = Insecure.SHA1()
 
             while true {
+                try Task.checkCancellation()
                 let data = try inputHandle.read(upToCount: 64 * 1024) ?? Data()
                 if data.isEmpty {
                     break
@@ -703,6 +704,7 @@ actor WhisperModelDownloadService: ModelDownloadServiceProtocol {
             var hasher = SHA256()
 
             while true {
+                try Task.checkCancellation()
                 let data = try inputHandle.read(upToCount: 64 * 1024) ?? Data()
                 if data.isEmpty {
                     break

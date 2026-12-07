@@ -7,7 +7,8 @@ import XCTest
 @MainActor
 final class RefinementIntegrationTests: XCTestCase {
     private var fixtures: URL {
-        URL(fileURLWithPath: "/tmp/DictaFlowRefinementFixtures", isDirectory: true)
+        URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTAFLOW_REFINEMENT_FIXTURE_DIRECTORY"]
+            ?? "/tmp/DictaFlowRefinementFixtures", isDirectory: true)
     }
 
     func testQwen35TwoB() async throws { try await checkModel(.qwen35TwoB) }
@@ -182,19 +183,18 @@ final class RefinementIntegrationTests: XCTestCase {
                 print("llama warm refinement: \(inferenceStart.duration(to: .now))")
             }
             let endpoint = await service.baseURL
-            let propsURL = try XCTUnwrap(endpoint).appendingPathComponent("props")
             let sleepDeadline = ContinuousClock.now.advanced(by: .seconds(10))
-            var sleeping = try await isSleeping(at: propsURL)
+            var sleeping = try await service.isWorkerSleeping()
             while !sleeping, ContinuousClock.now < sleepDeadline {
                 try await Task.sleep(for: .milliseconds(200))
-                sleeping = try await isSleeping(at: propsURL)
+                sleeping = try await service.isWorkerSleeping()
             }
             XCTAssertTrue(sleeping, "The idle server never reported sleep")
             let wakeStarted = ContinuousClock.now
             try await service.prepare(modelURL: modelURL)
             print("llama preparation after idle: \(wakeStarted.duration(to: .now))")
             let activeEndpoint = await service.baseURL
-            let stillSleeping = try await isSleeping(at: propsURL)
+            let stillSleeping = try await service.isWorkerSleeping()
             XCTAssertEqual(activeEndpoint, endpoint)
             XCTAssertFalse(stillSleeping, "Preparing the same worker must wake it")
             let result = try await service.refine(transcript: "Please send the report tomorrow.", whisperTaskMode: .transcribe,
@@ -207,10 +207,73 @@ final class RefinementIntegrationTests: XCTestCase {
         await service.stop()
     }
 
-    private func isSleeping(at propsURL: URL) async throws -> Bool {
-        let (data, response) = try await URLSession.shared.data(from: propsURL)
-        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-        let props = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        return try XCTUnwrap(props?["is_sleeping"] as? Bool)
+    func testChatAndRefinementReuseAuthenticatedWorker() async throws {
+        let url = try await verifiedModel(.qwen3FourB2507)
+        let runtime = LlamaTextRuntime(executableURL: try runtimeURL())
+        let refinement = LlamaCLITranscriptRefinementService(runtime: runtime)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = LocalChatStore(directory: directory)
+        let chat = LocalChatService(store: store, runtime: runtime, coordinator: LocalInferenceCoordinator(),
+                                    modelDownloads: WhisperModelDownloadService(modelsDirectoryURL: fixtures)) {}
+        do {
+            let session = try await chat.create(preferredModel: .qwen3FourB2507)
+            let response = try await chat.send("Say hello in English in one word.", in: session.id) { _ in }
+            XCTAssertTrue(response.status == .completed || response.status == .limited)
+            XCTAssertFalse(response.assistant.isEmpty)
+            let saved = try await store.turns(in: session.id)
+            XCTAssertEqual(saved.first?.assistant, response.assistant)
+            do {
+                _ = try await chat.send(String(repeating: "hello ", count: 3_600), in: session.id) { _ in }
+                XCTFail("An oversized prompt must be rejected before creating another turn.")
+            } catch LocalChatError.promptTooLong {}
+            let unchanged = try await store.turns(in: session.id)
+            XCTAssertEqual(unchanged.count, 1)
+            XCTAssertEqual(unchanged.first?.assistant, response.assistant)
+            let before = await runtime.baseURL
+            let unauthenticated = try XCTUnwrap(before).appendingPathComponent("slots")
+            let (_, reply) = try await URLSession.shared.data(from: unauthenticated)
+            XCTAssertEqual((reply as? HTTPURLResponse)?.statusCode, 401)
+
+            let configuration = RefinementConfiguration(isEnabled: true, model: .qwen3FourB2507, mode: .casualMessaging)
+            let result = try await refinement.refine(transcript: "Um, please send the report tomorrow.", whisperTaskMode: .transcribe,
+                                                     modelURL: url, configuration: configuration, promptTemplate: "")
+            XCTAssertFalse(result.refinedText.isEmpty)
+            let after = await runtime.baseURL
+            XCTAssertEqual(before, after)
+        } catch {
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
+    }
+    func testAcceptedChatCancellationAdmitsRefinement() async throws {
+        let url = try await verifiedModel(.qwen3FourB2507)
+        let runtime = LlamaTextRuntime(executableURL: try runtimeURL())
+        let (firstDelta, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let chat = Task {
+            defer { signal.finish() }
+            return try await runtime.withModel(url, for: .chat) { endpoint in
+                try await endpoint.streamChat(messages: [["role": "user", "content": "Say hello once."]],
+                                               replyTokens: 32) { _ in
+                    signal.yield()
+                    try await Task.sleep(for: .seconds(30))
+                }
+            }
+        }
+        do {
+            var iterator = firstDelta.makeAsyncIterator()
+            let received = await iterator.next()
+            XCTAssertNotNil(received)
+            let before = await runtime.baseURL
+            let after = try await runtime.withModel(url, for: .refinement) { $0.baseURL }
+            if case .success = await chat.result { XCTFail("Dictation must cancel the accepted Chat request.") }
+            XCTAssertEqual(before, after, "A drained Chat slot can be reused for Refinement.")
+        } catch {
+            chat.cancel()
+            await runtime.shutdown()
+            throw error
+        }
+        await runtime.shutdown()
     }
 }

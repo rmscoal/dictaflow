@@ -145,7 +145,9 @@ final class AgentVoiceCoordinator: ObservableObject {
     let runtime: any LiquidRuntimeProtocol
     let installationID: UUID
     let appID: String
-    var prepareSpeechResources: (() async -> Void)?
+    var prepareSpeechResources: (() async throws -> Void)?
+    var reserveSpeechResources: (() -> UUID?)?
+    var releaseSpeechResources: ((UUID) -> Void)?
     private let defaults: UserDefaults
     private let player: AgentSpeechPlayerProtocol
     private let beforeIdleRefresh: (() async -> Void)?
@@ -754,6 +756,15 @@ final class AgentVoiceCoordinator: ObservableObject {
         }
     }
 
+    func resumeQueuedSpeech() {
+        pump()
+    }
+
+    private func reserveSpeech() -> UUID? {
+        if let reserveSpeechResources { return reserveSpeechResources() }
+        return UUID()
+    }
+
     private func pump() {
         guard isEnabled, !stopped, foregroundLeases.isEmpty, let store else { return }
         if worker != nil { workerNeedsWake = true; return }
@@ -772,10 +783,15 @@ final class AgentVoiceCoordinator: ObservableObject {
                 do {
                     workerNeedsWake = false
                     if previewState == .generating {
-                        await runVoicePreview()
+                        guard await runVoicePreview() else { return }
                         continue
                     }
+                    guard let claim = reserveSpeech() else { return }
+                    var holdsClaim = true
+                    defer { if holdsClaim { releaseSpeechResources?(claim) } }
                     guard let job = try await store.nextJob() else {
+                        releaseSpeechResources?(claim)
+                        holdsClaim = false
                         await beforeIdleRefresh?()
                         await refresh()
                         if workerNeedsWake { continue }
@@ -790,10 +806,12 @@ final class AgentVoiceCoordinator: ObservableObject {
                     isGenerating = true; status = "Generating agent speech…"
                     await refresh()
                     let processingStarted = ContinuousClock.now
-                    await prepareSpeechResources?()
+                    try await prepareSpeechResources?()
                     logger.info("Speech resource_preparation_seconds=\(Self.seconds(since: processingStarted), privacy: .public)")
                     guard !Task.isCancelled, generation == token, foregroundLeases.isEmpty else { return }
                     let speech = try await synthesizeWithCurrentSettings(job.text)
+                    releaseSpeechResources?(claim)
+                    holdsClaim = false
                     guard !Task.isCancelled, generation == token, foregroundLeases.isEmpty,
                           try await store.transition(job.id, from: .synthesizing, to: .playing) else { continue }
                     await refresh()
@@ -845,23 +863,24 @@ final class AgentVoiceCoordinator: ObservableObject {
             await runtime.stop()
             synthesisTask = nil
             try Task.checkCancellation()
+            guard await runtime.hasExited() else {
+                throw VoiceError.unavailable("Liquid audio has not stopped. Try speaking again.")
+            }
             if voice == speechVoice, accent == englishAccent, !task.isCancelled { return try result.get() }
         }
     }
 
-    private func runVoicePreview() async {
+    private func runVoicePreview() async -> Bool {
+        guard let claim = reserveSpeech() else { return false }
         let task = Task { [self] () -> AgentVoicePreviewState in
             do {
-                await prepareSpeechResources?()
-                repeat {
-                    let speech = try await synthesizeWithCurrentSettings(Self.previewText)
-                    try Task.checkCancellation()
-                    do {
-                        try await player.play(speech.wav, rate: playbackRate) { previewState = .playing }
-                    } catch is CancellationError where previewState == .generating {
-                        // A voice or accent change stopped the sample so it can play with the new settings.
-                    }
-                } while previewState == .generating
+                let speech = try await synthesizePreview(claim: claim)
+                try Task.checkCancellation()
+                do {
+                    try await player.play(speech.wav, rate: playbackRate) { previewState = .playing }
+                } catch is CancellationError where previewState == .generating {
+                    // The replacement preview uses the same admission rules as the first one.
+                }
                 return .idle
             } catch is CancellationError {
                 return .idle
@@ -875,8 +894,17 @@ final class AgentVoiceCoordinator: ObservableObject {
         beforePreviewCompletion?()
         previewTask = nil
         // A settings change between completion and cleanup can request another preview.
-        if previewState == .generating, result == .idle { return }
+        if previewState == .generating, result == .idle { return true }
         previewState = previewState == .stopping ? .idle : result
+        return true
+    }
+
+    private func synthesizePreview(claim: UUID) async throws -> LiquidSpeech {
+        defer { releaseSpeechResources?(claim) }
+        try Task.checkCancellation()
+        try await prepareSpeechResources?()
+        try Task.checkCancellation()
+        return try await synthesizeWithCurrentSettings(Self.previewText)
     }
 
     private static func seconds(since started: ContinuousClock.Instant) -> Double {
