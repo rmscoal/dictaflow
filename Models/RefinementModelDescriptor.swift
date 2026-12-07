@@ -15,7 +15,7 @@ enum RefinementModelDescriptor: String, CaseIterable, Codable, Hashable, Sendabl
     case qwen25ThreeB
     case smolLM2OnePointSevenB
 
-    nonisolated static let allCases: [RefinementModelDescriptor] = [.qwen35TwoB, .qwen35FourB, .qwen3FourB2507, .qwen3Small, .gemma4E2B, .phi4Mini]
+    nonisolated static let allCases: [RefinementModelDescriptor] = [.qwen3Small, .qwen35TwoB, .qwen35FourB, .qwen3FourB2507, .gemma4E2B, .phi4Mini]
     nonisolated static let storedModels: [RefinementModelDescriptor] = allCases + [.llama32ThreeB, .qwen25HalfB, .qwen25OneAndHalfB, .qwen25ThreeB, .smolLM2OnePointSevenB]
     nonisolated static let recommendedDefault: RefinementModelDescriptor = .qwen3Small
     nonisolated static let bestQualityDefault: RefinementModelDescriptor = .qwen3Small
