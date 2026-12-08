@@ -1,13 +1,19 @@
 import Carbon
 import Foundation
 
+enum GlobalHotkeyAction {
+    case toggleDictation
+    case playAgentResponse
+}
+
 @MainActor
 protocol HotkeyServiceProtocol: AnyObject {
-    func registerToggleHotkey(
+    func register(
         _ shortcut: GlobalShortcutDescriptor,
+        for action: GlobalHotkeyAction,
         handler: @escaping () -> Void
     ) throws
-    func unregisterToggleHotkey()
+    func unregister(_ action: GlobalHotkeyAction)
 }
 
 enum HotkeyServiceError: LocalizedError {
@@ -31,52 +37,31 @@ enum HotkeyServiceError: LocalizedError {
 final class CarbonHotkeyService: HotkeyServiceProtocol {
     private static let hotKeySignature = fourCharCode("DFHK")
 
-    private var hotKeyRefs: [EventHotKeyRef] = []
-    private var eventHandlerRef: EventHandlerRef?
-    private var handler: (() -> Void)?
+    private struct Registration {
+        let id: UInt32
+        let reference: EventHotKeyRef
+        let handler: () -> Void
+    }
 
-    func registerToggleHotkey(
+    private var registrations: [GlobalHotkeyAction: Registration] = [:]
+    private var eventHandlerRef: EventHandlerRef?
+    private var nextRegistrationID: UInt32 = 0
+
+    func register(
         _ shortcut: GlobalShortcutDescriptor,
+        for action: GlobalHotkeyAction,
         handler: @escaping () -> Void
     ) throws {
         guard shortcut.isValid else {
             throw HotkeyServiceError.invalidShortcut
         }
 
-        unregisterToggleHotkey()
+        unregister(action)
+        try installEventHandlerIfNeeded()
 
-        self.handler = handler
-
-        var eventType = EventTypeSpec(
-            eventClass: OSType(kEventClassKeyboard),
-            eventKind: UInt32(kEventHotKeyPressed)
-        )
-        let installStatus = InstallEventHandler(
-            GetApplicationEventTarget(),
-            { _, eventRef, userData in
-                guard let userData, let eventRef else {
-                    return noErr
-                }
-
-                let service = Unmanaged<CarbonHotkeyService>
-                    .fromOpaque(userData)
-                    .takeUnretainedValue()
-                service.handle(eventRef: eventRef)
-                return noErr
-            },
-            1,
-            &eventType,
-            UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()),
-            &eventHandlerRef
-        )
-
-        guard installStatus == noErr else {
-            self.handler = nil
-            throw HotkeyServiceError.unableToInstallHandler
-        }
-
+        nextRegistrationID &+= 1
         var hotKeyRef: EventHotKeyRef?
-        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: 1)
+        let hotKeyID = EventHotKeyID(signature: Self.hotKeySignature, id: nextRegistrationID)
         let registerStatus = RegisterEventHotKey(
             shortcut.keyCode,
             shortcut.modifierFlags,
@@ -87,31 +72,59 @@ final class CarbonHotkeyService: HotkeyServiceProtocol {
         )
 
         guard registerStatus == noErr, let hotKeyRef else {
-            unregisterToggleHotkey()
+            removeEventHandlerIfUnused()
             throw HotkeyServiceError.unableToRegisterShortcut(
                 shortcut: shortcut,
                 status: registerStatus
             )
         }
 
-        hotKeyRefs = [hotKeyRef]
+        registrations[action] = Registration(id: hotKeyID.id, reference: hotKeyRef, handler: handler)
     }
 
-    func unregisterToggleHotkey() {
-        for hotKeyRef in hotKeyRefs {
-            UnregisterEventHotKey(hotKeyRef)
+    func unregister(_ action: GlobalHotkeyAction) {
+        if let registration = registrations.removeValue(forKey: action) {
+            UnregisterEventHotKey(registration.reference)
         }
-        hotKeyRefs = []
+        removeEventHandlerIfUnused()
+    }
 
-        if let eventHandlerRef {
+    private func installEventHandlerIfNeeded() throws {
+        guard eventHandlerRef == nil else { return }
+
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let installStatus = InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, eventRef, userData in
+                guard let userData, let eventRef else { return OSStatus(eventNotHandledErr) }
+
+                let service = Unmanaged<CarbonHotkeyService>
+                    .fromOpaque(userData)
+                    .takeUnretainedValue()
+                return service.handle(eventRef: eventRef)
+            },
+            1,
+            &eventType,
+            UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()),
+            &eventHandlerRef
+        )
+
+        guard installStatus == noErr else {
+            throw HotkeyServiceError.unableToInstallHandler
+        }
+    }
+
+    private func removeEventHandlerIfUnused() {
+        if registrations.isEmpty, let eventHandlerRef {
             RemoveEventHandler(eventHandlerRef)
             self.eventHandlerRef = nil
         }
-
-        handler = nil
     }
 
-    private func handle(eventRef: EventRef) {
+    private func handle(eventRef: EventRef) -> OSStatus {
         var hotKeyID = EventHotKeyID()
         let status = GetEventParameter(
             eventRef,
@@ -124,12 +137,13 @@ final class CarbonHotkeyService: HotkeyServiceProtocol {
         )
 
         guard status == noErr, hotKeyID.signature == Self.hotKeySignature else {
-            return
+            return OSStatus(eventNotHandledErr)
         }
 
-        Task { @MainActor [handler] in
-            handler?()
+        Task { @MainActor [weak self, id = hotKeyID.id] in
+            self?.registrations.values.first(where: { $0.id == id })?.handler()
         }
+        return noErr
     }
 }
 

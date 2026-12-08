@@ -8,18 +8,10 @@ struct GlobalShortcutSettingsContent: View {
             EmberPanel {
                 EmberRow(title: "Start or stop dictation") {
                     if appState.isEditingGlobalShortcut {
-                        ZStack {
-                            Text("Press shortcut…").font(.system(size: 12))
-                            GlobalShortcutCaptureView(
-                                isCapturing: true,
-                                onShortcut: { appState.handleGlobalShortcutCandidate($0) },
-                                onCancel: { appState.cancelGlobalShortcutEditing() }
-                            )
-                            .opacity(0.01).accessibilityHidden(true)
-                        }
-                        .frame(width: 134, height: 32)
-                        .background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 9))
-                        .overlay { RoundedRectangle(cornerRadius: 9).stroke(AppTheme.accent) }
+                        GlobalShortcutCaptureControl(
+                            onShortcut: appState.handleGlobalShortcutCandidate,
+                            onCancel: appState.cancelGlobalShortcutEditing
+                        )
                     } else {
                         Button { appState.beginGlobalShortcutEditing() } label: {
                             ShortcutKeycaps(shortcut: appState.globalShortcut)
@@ -47,5 +39,22 @@ struct GlobalShortcutSettingsContent: View {
                     .font(.system(size: 11)).foregroundStyle(AppTheme.errorText)
             }
         }
+    }
+}
+
+struct GlobalShortcutCaptureControl: View {
+    let onShortcut: (GlobalShortcutDescriptor?) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Text("Press shortcut…").font(.system(size: 12))
+            GlobalShortcutCaptureView(isCapturing: true, onShortcut: onShortcut, onCancel: onCancel)
+                .opacity(0.01)
+                .accessibilityHidden(true)
+        }
+        .frame(width: 134, height: 32)
+        .background(AppTheme.controlFill, in: RoundedRectangle(cornerRadius: 9))
+        .overlay { RoundedRectangle(cornerRadius: 9).stroke(AppTheme.accent) }
     }
 }

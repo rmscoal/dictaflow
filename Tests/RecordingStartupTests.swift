@@ -327,6 +327,97 @@ final class RecordingStartupTests: XCTestCase {
         XCTAssertEqual(state.settingsCategory, .general)
     }
 
+    func testAgentResponseShortcutPersistsAndRegistersOnlyInManualMode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "DictaFlowTests.AgentResponseShortcut.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let voice = AgentVoiceCoordinator(defaults: defaults, supportDirectory: root,
+                                          appIdentity: "df-test-\(UUID().uuidString.prefix(8))")
+        let hotkeys = StartupHotkeyService()
+        let fixture = try RecordingStartupFixture(agentVoice: voice, hotkeyService: hotkeys)
+        defer {
+            fixture.cleanup()
+            defaults.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: root)
+        }
+        fixture.volume.shouldWait = false
+        let state = fixture.state
+        let settings = UserDefaultsSettingsStore(defaults: try XCTUnwrap(UserDefaults(suiteName: fixture.suiteName)))
+        let shortcut = GlobalShortcutDescriptor(keyCode: 0, modifierFlags: state.globalShortcut.modifierFlags,
+                                                keyDisplayValue: "A")
+
+        state.handleApplicationLaunch()
+        state.beginAgentResponseShortcutEditing()
+        XCTAssertFalse(state.isEditingAgentResponseShortcut)
+        XCTAssertNil(settings.agentResponseShortcut)
+
+        voice.setEnabled(true)
+        voice.setAdmissionPolicy(.manualOnly)
+        try await waitUntil { voice.admissionPolicy == .manualOnly }
+        state.beginAgentResponseShortcutEditing()
+        XCTAssertTrue(state.isEditingAgentResponseShortcut)
+        let duplicate = GlobalShortcutDescriptor(keyCode: state.globalShortcut.keyCode,
+                                                 modifierFlags: state.globalShortcut.modifierFlags,
+                                                 keyDisplayValue: "Different key label")
+        state.handleAgentResponseShortcutCandidate(duplicate)
+        XCTAssertNotNil(state.agentResponseShortcutEditingMessage)
+        state.handleAgentResponseShortcutCandidate(shortcut)
+        XCTAssertEqual(settings.agentResponseShortcut, shortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.playAgentResponse], shortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+
+        state.beginAgentResponseShortcutEditing()
+        let rejected = GlobalShortcutDescriptor(keyCode: 1, modifierFlags: shortcut.modifierFlags,
+                                                keyDisplayValue: "S")
+        hotkeys.rejectedShortcut = rejected
+        state.handleAgentResponseShortcutCandidate(rejected)
+        XCTAssertNotNil(state.agentResponseShortcutEditingMessage)
+        XCTAssertEqual(settings.agentResponseShortcut, shortcut)
+        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+        XCTAssertFalse(state.isEditingAgentResponseShortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.playAgentResponse], shortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+
+        let window = MainWindowCoordinator(appState: state)
+        state.beginAgentResponseShortcutEditing()
+        XCTAssertTrue(state.isEditingAgentResponseShortcut)
+        window.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertFalse(state.isEditingAgentResponseShortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+
+        state.beginAgentResponseShortcutEditing()
+        XCTAssertTrue(state.isEditingAgentResponseShortcut)
+        state.toggleDictation()
+        try await waitUntil { state.recordingState.isRecording }
+        XCTAssertFalse(state.isEditingAgentResponseShortcut)
+        state.beginAgentResponseShortcutEditing()
+        XCTAssertFalse(state.isEditingAgentResponseShortcut)
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+        await state.cancelRecording()
+
+        voice.setAdmissionPolicy(.automatic)
+        try await waitUntil { voice.admissionPolicy == .automatic }
+        XCTAssertNil(hotkeys.shortcuts[.playAgentResponse])
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+        XCTAssertEqual(settings.agentResponseShortcut, shortcut)
+
+        voice.setAdmissionPolicy(.manualOnly)
+        try await waitUntil { voice.admissionPolicy == .manualOnly }
+        XCTAssertEqual(hotkeys.shortcuts[.playAgentResponse], shortcut)
+        voice.setEnabled(false)
+        XCTAssertNil(hotkeys.shortcuts[.playAgentResponse])
+        voice.setEnabled(true)
+        XCTAssertEqual(hotkeys.shortcuts[.playAgentResponse], shortcut)
+
+        state.beginAgentResponseShortcutEditing()
+        state.clearAgentResponseShortcut()
+        XCTAssertNil(settings.agentResponseShortcut)
+        XCTAssertNil(hotkeys.shortcuts[.playAgentResponse])
+        XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
+        voice.shutdown()
+        await voice.waitForShutdown()
+    }
+
     func testBulkCleanupRemovesRetiredWeightsAndProtectsSelectedModels() async throws {
         let fixture = try RecordingStartupFixture(refinementEnabled: true, refinementModel: .llama32ThreeB)
         defer { fixture.cleanup() }
@@ -1639,12 +1730,13 @@ final class AgentVoiceDownloadTests: XCTestCase {
         XCTAssertNil(voice.activeError)
         XCTAssertEqual(state.downloadCompletionNotice?.kind, .completed)
     }
+}
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition())
-    }
+@MainActor
+private func waitUntil(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+    while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(condition())
 }
 
 @MainActor
@@ -1876,16 +1968,27 @@ private final class StartupPermissionService: PermissionServiceProtocol {
 
 @MainActor
 private final class StartupHotkeyService: HotkeyServiceProtocol {
-    func registerToggleHotkey(_ shortcut: GlobalShortcutDescriptor, handler: @escaping () -> Void) throws {}
-    func unregisterToggleHotkey() {}
+    private(set) var shortcuts: [GlobalHotkeyAction: GlobalShortcutDescriptor] = [:]
+    var rejectedShortcut: GlobalShortcutDescriptor?
+
+    func register(_ shortcut: GlobalShortcutDescriptor, for action: GlobalHotkeyAction, handler: @escaping () -> Void) throws {
+        if shortcut == rejectedShortcut {
+            throw NSError(domain: "DictaFlowTests", code: 2)
+        }
+        shortcuts[action] = shortcut
+    }
+
+    func unregister(_ action: GlobalHotkeyAction) {
+        shortcuts.removeValue(forKey: action)
+    }
 }
 
 @MainActor
 private final class FailingHotkeyService: HotkeyServiceProtocol {
-    func registerToggleHotkey(_ shortcut: GlobalShortcutDescriptor, handler: @escaping () -> Void) throws {
+    func register(_ shortcut: GlobalShortcutDescriptor, for action: GlobalHotkeyAction, handler: @escaping () -> Void) throws {
         throw NSError(domain: "DictaFlowTests", code: 1)
     }
-    func unregisterToggleHotkey() {}
+    func unregister(_ action: GlobalHotkeyAction) {}
 }
 
 @MainActor

@@ -1064,6 +1064,8 @@ final class AgentVoiceTests: XCTestCase {
         let input = try await client.send(.init(session: session, operation: .prompt, attachment: attachment)).inputID
         let response = try await client.send(.init(session: session, operation: .prepare, attachment: attachment,
                                                   inputID: input, text: "Read when ready."))
+        voice.playReadyResponse()
+        XCTAssertNil(voice.readyResponse)
         let stop = try await client.send(.init(session: session, operation: .stop, attachment: attachment, inputID: input))
         XCTAssertEqual(stop.code, "stop_observed_manual_only")
         XCTAssertEqual(player.playCount, 0)
@@ -1077,11 +1079,40 @@ final class AgentVoiceTests: XCTestCase {
         overlay.updateHover()
         try await waitUntil { overlay.isControlExpanded && overlay.controlFrame?.height == 68 }
         XCTAssertEqual(overlay.controlFrame?.width, frame.width)
-        await voice.playRendition(try XCTUnwrap(response.renditionID))
+        let displayedID = try XCTUnwrap(voice.readyResponse?.interaction.readyRenditionID)
+        XCTAssertEqual(displayedID, response.renditionID)
+
+        let newerSession = VoiceSession(installationID: UUID(), host: "fixture", sessionID: "newer-ready")
+        let newerAttachment = try await client.send(.init(session: newerSession, operation: .attach)).attachment
+        let newerInput = try await client.send(.init(session: newerSession, operation: .prompt,
+                                                    attachment: newerAttachment)).inputID
+        let newerResponse = try await client.send(.init(session: newerSession, operation: .prepare,
+                                                       attachment: newerAttachment, inputID: newerInput,
+                                                       text: "A newer reply."))
+        let newerID = try XCTUnwrap(newerResponse.renditionID)
+        _ = try await client.send(.init(session: newerSession, operation: .stop,
+                                       attachment: newerAttachment, inputID: newerInput))
+        try await waitUntil { voice.readyResponse?.interaction.readyRenditionID == newerID }
+
+        // The Play action already on screen belongs to the displayed rendition.
+        voice.playReadyResponse(renditionID: displayedID)
+        voice.playReadyResponse()
         try await waitUntil { voice.isSpeaking }
+        voice.playReadyResponse()
         XCTAssertTrue(overlay.isControlVisible)
+        XCTAssertEqual(player.playCount, 1)
+        XCTAssertEqual(voice.history.flatMap(\.attempts).map(\.renditionID), [displayedID])
         voice.stopSpeech()
-        try await waitUntil { !voice.isSpeaking && !voice.isGenerating }
+        try await waitUntil {
+            voice.history.flatMap(\.attempts).contains { $0.renditionID == displayedID && $0.state == .cancelled }
+        }
+
+        // The global shortcut selects the currently ready rendition.
+        voice.playReadyResponse()
+        try await waitUntil { voice.isSpeaking }
+        XCTAssertEqual(player.playCount, 2)
+        XCTAssertEqual(voice.history.first?.attempts.map(\.renditionID), [newerID])
+        voice.stopSpeech()
         try await waitUntil { !overlay.isControlVisible }
         voice.shutdown(); await voice.waitForShutdown()
     }

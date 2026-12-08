@@ -27,6 +27,7 @@ protocol RecordingOverlayRouting: AnyObject {
 final class DictaFlowAppState: ObservableObject {
     @Published private(set) var agentVoice: AgentVoiceCoordinator?
     private var agentVoiceModelObservation: AnyCancellable?
+    private var agentResponseShortcutObservation: AnyCancellable?
     private var agentVoiceOverlay: AgentVoiceOverlayCoordinator?
     private var recordingAudioLease: UUID?
     @Published private(set) var isMainWindowVisible = false
@@ -86,6 +87,10 @@ final class DictaFlowAppState: ObservableObject {
     }
     @Published private(set) var isHotkeyRegistered = false
     @Published private(set) var globalShortcut: GlobalShortcutDescriptor
+    @Published private(set) var agentResponseShortcut: GlobalShortcutDescriptor?
+    @Published private(set) var isEditingAgentResponseShortcut = false
+    @Published private(set) var agentResponseShortcutEditingMessage: String?
+    @Published private(set) var agentResponseShortcutRegistrationError: String?
     @Published private(set) var recordingPlaybackBehavior: RecordingPlaybackBehavior
     @Published private(set) var soundCuesEnabled: Bool
     @Published private(set) var soundCueStyle: SoundCueStyle
@@ -309,6 +314,7 @@ final class DictaFlowAppState: ObservableObject {
         self.statusMessage = ""
         self.recordingAudioLevel = 0
         self.globalShortcut = settingsStore.globalShortcut
+        self.agentResponseShortcut = settingsStore.agentResponseShortcut
         self.recordingPlaybackBehavior = settingsStore.recordingPlaybackBehavior
         self.soundCuesEnabled = settingsStore.soundCuesEnabled
         self.soundCueStyle = settingsStore.soundCueStyle
@@ -900,6 +906,7 @@ final class DictaFlowAppState: ObservableObject {
         prepareSoundCuesIfEnabled()
         refreshAccessibilityPermissionStatus()
         registerGlobalHotkey { [weak self] in self?.showMainWindow() }
+        observeAgentResponseShortcutAvailability()
         refreshRefinementRuntimeAvailability()
         restoreCachedAvailableUpdate()
         checkForUpdatesIfNeeded()
@@ -1827,15 +1834,14 @@ final class DictaFlowAppState: ObservableObject {
     }
 
     func beginGlobalShortcutEditing() {
-        guard !isEditingGlobalShortcut, !whisperSettingsLocked else {
+        guard !isEditingGlobalShortcut, !isEditingAgentResponseShortcut, !whisperSettingsLocked else {
             return
         }
 
         clearPreservedStatusMessage()
         globalShortcutEditingMessage = nil
         isEditingGlobalShortcut = true
-        hotkeyService.unregisterToggleHotkey()
-        isHotkeyRegistered = false
+        suspendHotkeysForShortcutEditing()
         updateStatusMessage()
     }
 
@@ -1846,6 +1852,12 @@ final class DictaFlowAppState: ObservableObject {
 
         guard let shortcut else {
             globalShortcutEditingMessage = "Use at least one modifier with another key."
+            updateStatusMessage()
+            return
+        }
+
+        if shortcut.matchesKeyCombination(of: agentResponseShortcut) {
+            globalShortcutEditingMessage = "This shortcut is assigned to Play agent response."
             updateStatusMessage()
             return
         }
@@ -1864,6 +1876,7 @@ final class DictaFlowAppState: ObservableObject {
         isHotkeyRegistered = true
         isEditingGlobalShortcut = false
         globalShortcutEditingMessage = nil
+        updateAgentResponseHotkey(isAvailable: canConfigureAgentResponseShortcut)
         setPreservedStatusMessage("Global shortcut changed to \(shortcut.displayValue).")
         updateStatusMessage()
     }
@@ -1876,13 +1889,116 @@ final class DictaFlowAppState: ObservableObject {
         isEditingGlobalShortcut = false
         globalShortcutEditingMessage = nil
         registerGlobalHotkey { [weak self] in self?.settingsCategory = .general }
+        updateAgentResponseHotkey(isAvailable: canConfigureAgentResponseShortcut)
         updateStatusMessage()
+    }
+
+    var canEditAgentResponseShortcut: Bool {
+        canConfigureAgentResponseShortcut && !whisperSettingsLocked && dictationToggleTask == nil
+    }
+
+    private var canConfigureAgentResponseShortcut: Bool {
+        agentVoice?.isEnabled == true && agentVoice?.admissionPolicy == .manualOnly
+    }
+
+    private func observeAgentResponseShortcutAvailability() {
+        guard let agentVoice else { return }
+        agentResponseShortcutObservation = agentVoice.$isEnabled.combineLatest(agentVoice.$admissionPolicy)
+            .map { $0 && $1 == .manualOnly }
+            .removeDuplicates()
+            .sink { [weak self] isAvailable in
+                self?.updateAgentResponseHotkey(isAvailable: isAvailable)
+            }
+    }
+
+    private func suspendHotkeysForShortcutEditing() {
+        // Let the capture view see both assigned combinations so it can report a conflict.
+        hotkeyService.unregister(.toggleDictation)
+        hotkeyService.unregister(.playAgentResponse)
+        isHotkeyRegistered = false
+    }
+
+    func beginAgentResponseShortcutEditing() {
+        guard canEditAgentResponseShortcut, !isEditingGlobalShortcut, !isEditingAgentResponseShortcut else {
+            return
+        }
+        agentResponseShortcutEditingMessage = nil
+        isEditingAgentResponseShortcut = true
+        suspendHotkeysForShortcutEditing()
+    }
+
+    func handleAgentResponseShortcutCandidate(_ shortcut: GlobalShortcutDescriptor?) {
+        guard isEditingAgentResponseShortcut, canConfigureAgentResponseShortcut else { return }
+        guard let shortcut else {
+            agentResponseShortcutEditingMessage = "Use at least one modifier with another key."
+            return
+        }
+        guard !shortcut.matchesKeyCombination(of: globalShortcut) else {
+            agentResponseShortcutEditingMessage = "This shortcut is assigned to dictation."
+            return
+        }
+        do {
+            try registerAgentResponseHotkey(shortcut)
+        } catch {
+            agentResponseShortcutEditingMessage = error.localizedDescription
+            return
+        }
+        agentResponseShortcut = shortcut
+        settingsStore.saveAgentResponseShortcut(shortcut)
+        agentResponseShortcutRegistrationError = nil
+        finishAgentResponseShortcutEditing()
+    }
+
+    func clearAgentResponseShortcut() {
+        guard isEditingAgentResponseShortcut, canConfigureAgentResponseShortcut else { return }
+        agentResponseShortcut = nil
+        settingsStore.saveAgentResponseShortcut(nil)
+        cancelAgentResponseShortcutEditing()
+    }
+
+    func cancelAgentResponseShortcutEditing() {
+        guard isEditingAgentResponseShortcut else { return }
+        finishAgentResponseShortcutEditing()
+        updateAgentResponseHotkey(isAvailable: canConfigureAgentResponseShortcut)
+    }
+
+    private func finishAgentResponseShortcutEditing() {
+        isEditingAgentResponseShortcut = false
+        agentResponseShortcutEditingMessage = nil
+        if !isTerminating { registerGlobalHotkey {} }
+        updateStatusMessage()
+    }
+
+    private func updateAgentResponseHotkey(isAvailable: Bool) {
+        guard !isTerminating else { return }
+        guard isAvailable else {
+            if isEditingAgentResponseShortcut { finishAgentResponseShortcutEditing() }
+            hotkeyService.unregister(.playAgentResponse)
+            agentResponseShortcutRegistrationError = nil
+            return
+        }
+        guard !isEditingGlobalShortcut, !isEditingAgentResponseShortcut, let agentResponseShortcut else { return }
+        do {
+            try registerAgentResponseHotkey(agentResponseShortcut)
+            agentResponseShortcutRegistrationError = nil
+        } catch {
+            agentResponseShortcutRegistrationError = error.localizedDescription
+        }
+    }
+
+    private func registerAgentResponseHotkey(_ shortcut: GlobalShortcutDescriptor) throws {
+        try hotkeyService.register(shortcut, for: .playAgentResponse) { [weak self] in
+            guard let self, !isTerminating, !isEditingGlobalShortcut, !isEditingAgentResponseShortcut else { return }
+            agentVoice?.playReadyResponse()
+        }
     }
 
     func toggleDictation() {
         guard !isEditingGlobalShortcut, dictationToggleTask == nil else {
             return
         }
+
+        cancelAgentResponseShortcutEditing()
 
         if onboardingPresentation?.step == .shortcut,
            recordingState == .idle,
@@ -2436,7 +2552,8 @@ final class DictaFlowAppState: ObservableObject {
         cancelWhisperIdleTimer()
         restoreRecordingPlaybackAdjustmentForTermination()
         recordingOverlayRouter?.updateOverlay(nil, cancelAction: {})
-        hotkeyService.unregisterToggleHotkey()
+        hotkeyService.unregister(.toggleDictation)
+        hotkeyService.unregister(.playAgentResponse)
         stopRefinement()
     }
 
@@ -2457,6 +2574,7 @@ final class DictaFlowAppState: ObservableObject {
 
     func mainWindowDidClose() {
         cancelGlobalShortcutEditing()
+        cancelAgentResponseShortcutEditing()
         pauseDownloadCompletionDismissal()
         isMainWindowVisible = false
         updateStatusMessage()
@@ -2485,7 +2603,7 @@ final class DictaFlowAppState: ObservableObject {
     }
 
     private func registerToggleHotkey(_ shortcut: GlobalShortcutDescriptor) throws {
-        try hotkeyService.registerToggleHotkey(shortcut) { [weak self] in
+        try hotkeyService.register(shortcut, for: .toggleDictation) { [weak self] in
             self?.toggleDictation()
         }
     }
@@ -3943,6 +4061,7 @@ final class DictaFlowAppState: ObservableObject {
         NotificationCenter.default
             .publisher(for: NSApplication.didResignActiveNotification)
             .sink { [weak self] _ in
+                self?.cancelAgentResponseShortcutEditing()
                 self?.pauseDownloadCompletionDismissal()
             }
             .store(in: &workspaceObservers)
