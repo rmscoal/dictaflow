@@ -246,6 +246,10 @@ public actor VoiceAdapter {
         }
         let reply = try await pending.value
         try Task.checkCancellation()
+        if reply.code == "disabled" {
+            throw VoiceBridgeTransportError(requestMayHaveBeenAccepted: false,
+                                            message: "Omdo Agent Voice is disabled.", connectionState: .offline)
+        }
         guard generation == attachmentGeneration else {
             throw VoiceError.unavailable("The app connection changed while attaching. Begin a new prompt for speech.")
         }
@@ -257,7 +261,11 @@ public actor VoiceAdapter {
 
     private func send(_ request: VoiceRequest) async throws -> VoiceReply {
         try Task.checkCancellation()
-        do { return try await client.send(request) }
+        do {
+            let reply = try await client.send(request)
+            if reply.code == "disabled" { retireAttachments() }
+            return reply
+        }
         catch is CancellationError { throw CancellationError() }
         catch { retireAttachments(); throw error }
     }
