@@ -1,5 +1,6 @@
 import AgentVoice
 import AgentVoiceMCP
+import Darwin
 import Foundation
 import MCP
 import Testing
@@ -198,7 +199,13 @@ struct MCPBridgeTests {
         let client = LocalVoiceClient(socketURL: socket)
         let request = VoiceRequest(session: .init(installationID: UUID(), host: "fixture", sessionID: "session"), operation: .attach)
         let missingStart = ContinuousClock.now
-        do { _ = try await client.send(request); Issue.record("Missing app must fail") } catch {}
+        do {
+            _ = try await client.send(request)
+            Issue.record("Missing app must fail")
+        } catch let error as VoiceBridgeTransportError {
+            #expect(error.connectionState == .offline)
+            #expect(!error.requestMayHaveBeenAccepted)
+        }
         #expect(missingStart.duration(to: .now) < .seconds(1))
         let server = LocalVoiceServer(socketURL: socket, handler: { _, _ in
             try? await Task.sleep(for: .seconds(2))
@@ -207,8 +214,164 @@ struct MCPBridgeTests {
         try server.start()
         defer { server.stop(); try? FileManager.default.removeItem(at: root) }
         let blockedStart = ContinuousClock.now
-        do { _ = try await client.send(request); Issue.record("Unresponsive app must time out") } catch {}
+        do {
+            _ = try await client.send(request)
+            Issue.record("Unresponsive app must time out")
+        } catch let error as VoiceBridgeTransportError {
+            #expect(error.connectionState == .unknown)
+            #expect(error.requestMayHaveBeenAccepted)
+        }
         #expect(blockedStart.duration(to: .now) < .seconds(1.5))
+    }
+
+    @Test func distinguishesFullBacklogFromStaleSocket() async throws {
+        let root = URL(fileURLWithPath: "/tmp/df-test-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let socketURL = root.appendingPathComponent("voice.sock")
+        let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(listener >= 0)
+        var listenerOpen = true
+        defer { if listenerOpen { Darwin.close(listener) } }
+        var pending: [Int32] = []
+        defer { for descriptor in pending { Darwin.close(descriptor) } }
+
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { buffer in
+            buffer.copyBytes(from: Array(socketURL.path.utf8) + [0])
+        }
+        let socketLength = socklen_t(MemoryLayout<sockaddr_un>.size)
+        let saturated = try withUnsafePointer(to: &address) { pointer in
+            try pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { address in
+                try #require(bind(listener, address, socketLength) == 0)
+                try #require(listen(listener, 8) == 0)
+                // Leave the connections queued in the kernel to fill the backlog.
+                for _ in 0..<32 {
+                    let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
+                    try #require(descriptor >= 0)
+                    pending.append(descriptor)
+                    try #require(fcntl(descriptor, F_SETFL, O_NONBLOCK) == 0)
+                    if Darwin.connect(descriptor, address, socketLength) != 0 {
+                        return errno == ECONNREFUSED
+                    }
+                }
+                return false
+            }
+        }
+        try #require(saturated)
+
+        let client = LocalVoiceClient(socketURL: socketURL)
+        let request = VoiceRequest(session: .init(installationID: UUID(), host: "fixture", sessionID: "session"),
+                                   operation: .attach)
+        do {
+            _ = try await client.send(request)
+            Issue.record("A full backlog must reject the connection.")
+        } catch let error as VoiceBridgeTransportError {
+            #expect(error.connectionState == .unknown)
+            #expect(!error.requestMayHaveBeenAccepted)
+        }
+
+        Darwin.close(listener)
+        listenerOpen = false
+        try #require(FileManager.default.fileExists(atPath: socketURL.path))
+        do {
+            _ = try await client.send(request)
+            Issue.record("A stale socket must reject the connection.")
+        } catch let error as VoiceBridgeTransportError {
+            #expect(error.connectionState == .offline)
+            #expect(!error.requestMayHaveBeenAccepted)
+        }
+    }
+
+    @Test(arguments: ["on_stop", "on_interrupt"])
+    func codexLifecycleHooksSkipOfflineTurnsAndResumeOnTheNextPrompt(completionTool: String) async throws {
+        let root = URL(fileURLWithPath: "/tmp/df-test-\(UUID().uuidString.prefix(8))")
+        let socket = root.appendingPathComponent("voice.sock")
+        let store = try VoiceStore(url: root.appendingPathComponent("voice.sqlite"))
+        let disabled = LocalVoiceServer(socketURL: socket, handler: { _, _ in
+            VoiceReply(accepted: false, code: "disabled")
+        }, onDisconnect: { _ in })
+        let enabled = LocalVoiceServer(socketURL: socket, handler: { request, connection in
+            (try? await store.handle(request, connectionID: connection)) ?? VoiceReply(accepted: false, code: "storage_failed")
+        }, onDisconnect: { connection in try? await store.disconnect(connectionID: connection) })
+        defer { disabled.stop(); enabled.stop(); try? FileManager.default.removeItem(at: root) }
+
+        let process = Process()
+        let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        process.executableURL = package.appendingPathComponent(".build/debug/omdo-mcp")
+        process.arguments = ["--app-id", "com.dictaflow.dev", "--installation-id", UUID().uuidString,
+                             "--host", "codex", "--socket-path", socket.path]
+        let input = Pipe(); let output = Pipe()
+        process.standardInput = input; process.standardOutput = output; process.standardError = FileHandle.nullDevice
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let transport = StdioTransport(input: .init(rawValue: output.fileHandleForReading.fileDescriptor),
+                                       output: .init(rawValue: input.fileHandleForWriting.fileDescriptor))
+        let client = Client(name: "Codex offline fixture", version: "1")
+        _ = try await client.connect(transport: transport)
+        let rootHook = Metadata(additionalFields: ["threadId": "root"])
+        let offlineTurn: [String: Value] = ["session_id": "root", "turn_id": "offline"]
+        let liveTurn: [String: Value] = ["session_id": "root", "turn_id": "live"]
+        let emptyContent: [Tool.Content] = [.text(text: "{}", annotations: nil, _meta: nil)]
+
+        for tool in ["on_user_prompt_submit", "on_stop", "on_interrupt"] {
+            let result = try await client.callTool(name: tool, arguments: offlineTurn, meta: rootHook)
+            #expect(result.isError != true && result.content == emptyContent)
+        }
+        let rejected = try await client.callTool(name: "on_user_prompt_submit", arguments: offlineTurn)
+        #expect(rejected.isError == true)
+        let direct = Metadata(additionalFields: ["threadId": "root", "sessionId": "root", "callId": "direct"])
+        let offlineStatus = try await client.callTool(name: "get_speech_status", arguments: [
+            "session_id": "root", "input_id": .string(UUID().uuidString), "request_id": .string(UUID().uuidString)
+        ], meta: direct)
+        #expect(offlineStatus.isError == true)
+
+        try disabled.start()
+        let disabledPrompt = try await client.callTool(name: "on_user_prompt_submit", arguments: offlineTurn, meta: rootHook)
+        #expect(disabledPrompt.isError != true && disabledPrompt.content == emptyContent)
+        disabled.stop()
+
+        try enabled.start()
+        let livePrompt = try await client.callTool(name: "on_user_prompt_submit", arguments: liveTurn, meta: rootHook)
+        #expect(livePrompt.isError != true && livePrompt.content != emptyContent)
+        let liveInput = try #require(try await store.interactions().first)
+        for tool in ["on_stop", "on_interrupt"] {
+            let lateHook = try await client.callTool(name: tool, arguments: offlineTurn, meta: rootHook)
+            #expect(lateHook.isError != true && lateHook.content == emptyContent)
+        }
+        let interactions = try await store.interactions()
+        #expect(interactions.map(\.id) == [liveInput.id])
+        #expect(interactions.first?.state == .open)
+
+        enabled.stop()
+        let disconnected = try await client.callTool(name: completionTool, arguments: liveTurn, meta: rootHook)
+        #expect(disconnected.isError != true && disconnected.content == emptyContent)
+
+        // Recreate the listener before the callback sees the closed connection.
+        try enabled.start()
+        let newHook = Metadata(additionalFields: ["threadId": "restarted"])
+        let beforeRestart: [String: Value] = ["session_id": "restarted", "turn_id": "before-restart"]
+        let promptBeforeRestart = try await client.callTool(name: "on_user_prompt_submit", arguments: beforeRestart,
+                                                           meta: newHook)
+        #expect(promptBeforeRestart.isError != true && promptBeforeRestart.content != emptyContent)
+        let earlierInput = try #require(try await store.interactions().first { $0.id != liveInput.id })
+        enabled.stop()
+        try enabled.start()
+        let late = try await client.callTool(name: completionTool, arguments: beforeRestart, meta: newHook)
+        #expect(late.isError != true && late.content == emptyContent)
+
+        // Wait for the closed server connection to release the old attachment.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+        while try await store.interactions().contains(where: { $0.id == earlierInput.id && $0.state == .open }),
+              ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let afterRestart: [String: Value] = ["session_id": "restarted", "turn_id": "after-restart"]
+        let nextPrompt = try await client.callTool(name: "on_user_prompt_submit", arguments: afterRestart, meta: newHook)
+        #expect(nextPrompt.isError != true && nextPrompt.content != emptyContent)
+        await client.disconnect()
     }
 
     @Test func codexHelperFiltersTransportIdentityAndPreservesParentPlayback() async throws {

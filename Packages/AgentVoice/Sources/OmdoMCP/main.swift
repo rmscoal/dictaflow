@@ -82,30 +82,52 @@ do {
         })
     }
     await server.withMethodHandler(CallTool.self) { params in
+        let arguments = params.arguments ?? [:]
+        let metadata = params._meta?.fields
+        let isCompletionHook = params.name == "on_stop" || params.name == "on_interrupt"
+        let isCodexHook = host == "codex" && metadata?["callId"] == nil && metadata?["sessionId"] == nil
+        let isLifecycleHook = (params.name == "on_user_prompt_submit" || isCompletionHook)
+            && (isCodexHook || host == "claude")
+        let isExactCodexCompletion = isCompletionHook && isCodexHook
+            && arguments["turn_id"] != nil && arguments["input_id"] == nil
+        let emptyHookOutput = CallTool.Result(content: [.text(text: "{}", annotations: nil, _meta: nil)],
+                                              structuredContent: .object([:]))
         do {
-            let reply = try await adapter.call(name: params.name, arguments: params.arguments ?? [:],
-                                               metadata: params._meta?.fields)
+            let reply = try await adapter.call(name: params.name, arguments: arguments, metadata: metadata)
             try Task.checkCancellation()
+            if isLifecycleHook && reply.code == "disabled" {
+                return emptyHookOutput
+            }
+            // Codex may finish a turn that started offline or lost its voice
+            // attachment. An exact host turn with no live input has no work.
+            if isExactCodexCompletion,
+               ["unknown_input", "input_closed", "new_prompt_required"].contains(reply.code) {
+                return emptyHookOutput
+            }
             if params.name == "on_user_prompt_submit", reply.accepted {
                 let context: [String: Value] = ["hookSpecificOutput": .object([
-                    "hookEventName": "UserPromptSubmit", "additionalContext": .string("Omdo session_id: \(params.arguments?["session_id"]?.stringValue ?? ""). Use a fresh UUID request_id for each new operation, and reuse it unchanged only for a timeout retry.\n" + reply.message)
+                    "hookEventName": "UserPromptSubmit", "additionalContext": .string("Omdo session_id: \(arguments["session_id"]?.stringValue ?? ""). Use a fresh UUID request_id for each new operation, and reuse it unchanged only for a timeout retry.\n" + reply.message)
                 ])]
                 let data = try JSONEncoder().encode(context)
                 return .init(content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)], structuredContent: .object(context))
             }
-            if params.name == "on_stop" || params.name == "on_interrupt" {
-                // Hook failures remain fail-open, but must be observable rather than looking accepted.
+            if isCompletionHook {
                 if !reply.accepted {
                     let notice: [String: Value] = ["systemMessage": .string("Omdo: \(reply.code). Speech observation was not applied; finish the written answer normally.")]
                     let data = try JSONEncoder().encode(notice)
                     return .init(content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)], structuredContent: .object(notice), isError: true)
                 }
-                return .init(content: [.text(text: "{}", annotations: nil, _meta: nil)], structuredContent: .object([:]))
+                return emptyHookOutput
             }
             let data = try JSONEncoder().encode(reply)
             return .init(content: [.text(text: String(decoding: data, as: UTF8.self), annotations: nil, _meta: nil)], isError: !reply.accepted)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as VoiceBridgeTransportError
+                    where (isLifecycleHook && error.connectionState == .offline)
+                    || (isExactCodexCompletion && error.connectionState == .replaced) {
+            try Task.checkCancellation()
+            return emptyHookOutput
         } catch {
             return .init(content: [.text(text: "Omdo unavailable: \(error.localizedDescription) Finish your written answer normally; do not attempt repeated repairs.", annotations: nil, _meta: nil)], isError: true)
         }
