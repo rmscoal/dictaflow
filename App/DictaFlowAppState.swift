@@ -1977,7 +1977,11 @@ final class DictaFlowAppState: ObservableObject {
             agentResponseShortcutRegistrationError = nil
             return
         }
-        guard !isEditingGlobalShortcut, !isEditingAgentResponseShortcut, let agentResponseShortcut else { return }
+        guard !isEditingGlobalShortcut, !isEditingAgentResponseShortcut else { return }
+        guard let agentResponseShortcut else {
+            agentResponseShortcutRegistrationError = nil
+            return
+        }
         do {
             try registerAgentResponseHotkey(agentResponseShortcut)
             agentResponseShortcutRegistrationError = nil

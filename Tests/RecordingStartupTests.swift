@@ -409,8 +409,16 @@ final class RecordingStartupTests: XCTestCase {
         voice.setEnabled(true)
         XCTAssertEqual(hotkeys.shortcuts[.playAgentResponse], shortcut)
 
+        voice.setEnabled(false)
+        hotkeys.rejectedShortcut = shortcut
+        voice.setEnabled(true)
+        XCTAssertNotNil(state.agentResponseShortcutRegistrationError)
+        XCTAssertEqual(settings.agentResponseShortcut, shortcut)
+        XCTAssertNil(hotkeys.shortcuts[.playAgentResponse])
+
         state.beginAgentResponseShortcutEditing()
         state.clearAgentResponseShortcut()
+        XCTAssertNil(state.agentResponseShortcutRegistrationError)
         XCTAssertNil(settings.agentResponseShortcut)
         XCTAssertNil(hotkeys.shortcuts[.playAgentResponse])
         XCTAssertEqual(hotkeys.shortcuts[.toggleDictation], state.globalShortcut)
