@@ -155,6 +155,7 @@ final class AgentVoiceOverlayCoordinator {
             source: source,
             status: status,
             isReady: isReady,
+            isVoicePreviewActive: voice.previewState.isActive,
             isExpanded: isControlExpanded,
             expand: { [weak self] in
                 self?.cancelHover()
@@ -244,6 +245,7 @@ private struct AgentVoiceOverlay: View {
     let source: String
     let status: String
     let isReady: Bool
+    let isVoicePreviewActive: Bool
     let isExpanded: Bool
     let expand: () -> Void
     let stop: () -> Void
@@ -346,6 +348,8 @@ private struct AgentVoiceOverlay: View {
 
                 if isReady {
                     Button("Play", action: play)
+                        .disabled(isVoicePreviewActive)
+                        .help(isVoicePreviewActive ? "Wait for Test speech to finish or stop the test." : "Play the ready response")
                         .accessibilityIdentifier("agent-voice-overlay-play")
                 }
                 Button("Dictate", action: record)

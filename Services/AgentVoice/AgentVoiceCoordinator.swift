@@ -14,6 +14,13 @@ protocol AgentSpeechPlayerProtocol: AnyObject {
 enum AgentVoicePreviewState: Equatable, Sendable {
     case idle, generating, playing, stopping
     case failed(String)
+
+    var isActive: Bool {
+        switch self {
+        case .generating, .playing, .stopping: true
+        case .idle, .failed: false
+        }
+    }
 }
 
 /// Explicit actionable Agent Voice error. Views switch on `scope`, never on
@@ -513,7 +520,7 @@ final class AgentVoiceCoordinator: ObservableObject {
 
     func playReadyResponse(renditionID: UUID? = nil) {
         guard allowsReadyPlayback, !isAdmittingReadyPlayback, activeJob == nil, !isSpeaking, !isGenerating,
-              previewState != .generating, previewState != .playing, previewState != .stopping,
+              !previewState.isActive,
               let id = renditionID ?? readyResponse?.interaction.readyRenditionID, let store else { return }
         isAdmittingReadyPlayback = true
         Task { [weak self] in
@@ -522,7 +529,10 @@ final class AgentVoiceCoordinator: ObservableObject {
             guard allowsReadyPlayback else { return }
             do {
                 let attempt = try await store.requestReadyPlayback(renditionID: id)
-                if attempt != nil, activeError?.scope == .playback { activeError = nil }
+                if attempt != nil {
+                    if rejectedRenditionID == id { dismissReplayError() }
+                    if activeError?.scope == .playback { activeError = nil }
+                }
                 await refresh()
                 if attempt != nil { pump() }
             } catch {
