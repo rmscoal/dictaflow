@@ -14,6 +14,13 @@ protocol AgentSpeechPlayerProtocol: AnyObject {
 enum AgentVoicePreviewState: Equatable, Sendable {
     case idle, generating, playing, stopping
     case failed(String)
+
+    var isActive: Bool {
+        switch self {
+        case .generating, .playing, .stopping: true
+        case .idle, .failed: false
+        }
+    }
 }
 
 /// Explicit actionable Agent Voice error. Views switch on `scope`, never on
@@ -133,6 +140,7 @@ final class AgentVoiceCoordinator: ObservableObject {
     @Published private(set) var activeError: AgentVoiceError?
     @Published private(set) var replayError: String?
     private var rejectedRenditionID: UUID?
+    private var isAdmittingReadyPlayback = false
 
     let assets: LiquidAssets
     private let modelDownloader: any LiquidAssetDownloading
@@ -496,6 +504,42 @@ final class AgentVoiceCoordinator: ObservableObject {
         previewTask.cancel()
         synthesisTask?.cancel()
         player.stop()
+    }
+
+    private var allowsReadyPlayback: Bool {
+        isEnabled && admissionPolicy == .manualOnly && !isForegroundBusy && !stopped
+    }
+
+    var readyResponse: VoiceHistoryRecord? {
+        guard allowsReadyPlayback else { return nil }
+        return history.first { record in
+            guard let id = record.interaction.readyRenditionID else { return false }
+            return !record.attempts.contains { $0.renditionID == id }
+        }
+    }
+
+    func playReadyResponse(renditionID: UUID? = nil) {
+        guard allowsReadyPlayback, !isAdmittingReadyPlayback, activeJob == nil, !isSpeaking, !isGenerating,
+              !previewState.isActive,
+              let id = renditionID ?? readyResponse?.interaction.readyRenditionID, let store else { return }
+        isAdmittingReadyPlayback = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { isAdmittingReadyPlayback = false }
+            guard allowsReadyPlayback else { return }
+            do {
+                let attempt = try await store.requestReadyPlayback(renditionID: id)
+                if attempt != nil {
+                    if rejectedRenditionID == id { dismissReplayError() }
+                    if activeError?.scope == .playback { activeError = nil }
+                }
+                await refresh()
+                if attempt != nil { pump() }
+            } catch {
+                reportPlaybackError(error)
+                await refresh()
+            }
+        }
     }
 
     /// Queues a rendition for manual playback, retaining any rejection for display until retried.

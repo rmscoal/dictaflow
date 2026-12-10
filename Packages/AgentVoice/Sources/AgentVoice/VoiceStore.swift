@@ -167,9 +167,13 @@ public actor VoiceStore {
 
     public func admissionPolicy() throws -> VoiceAdmissionPolicy {
         try database.read { db in
-            let raw = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'admissionPolicy'")
-            return raw.flatMap(VoiceAdmissionPolicy.init(rawValue:)) ?? .automatic
+            try admissionPolicy(db)
         }
+    }
+
+    nonisolated private func admissionPolicy(_ db: Database) throws -> VoiceAdmissionPolicy {
+        let raw = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'admissionPolicy'")
+        return raw.flatMap(VoiceAdmissionPolicy.init(rawValue:)) ?? .automatic
     }
 
     /// App-only policy control. Switching to manual-only also cancels queued
@@ -342,16 +346,40 @@ public actor VoiceStore {
             guard try activeAttempt(renditionID: renditionID, db: db) == nil else {
                 throw VoiceError.unavailable("This response is no longer available.")
             }
-            guard try activeAttempts(db).count < limits.maxPending,
-                  try activeAttempts(db).filter({ $0.session == interaction.session }).count < limits.maxPendingPerSession else {
-                throw VoiceError.unavailable("The speech queue is full.")
-            }
-            let attempt = try createAttempt(rendition: rendition, kind: .manual, now: now, db: db)
-            try insertEvent(inputID: rendition.inputID, kind: .manualAdmitted, at: now,
-                            renditionID: rendition.id, attemptID: attempt.id, revision: rendition.revision, db: db)
-            try syncInteractionState(rendition.inputID, db: db)
-            return try fetchAttempt(attempt.id, db: db)!
+            return try admitManualPlayback(rendition, session: interaction.session, now: now, db: db)
         }
+    }
+
+    /// The ready control may only play the current Stop-endorsed rendition once.
+    /// Recheck eligibility at admission because the displayed response can change.
+    @discardableResult
+    public func requestReadyPlayback(renditionID: UUID, now: Date = Date()) throws -> VoicePlaybackAttempt? {
+        try database.write { db in
+            try expire(db, now: now)
+            guard try admissionPolicy(db) == .manualOnly,
+                  let rendition = try fetchRendition(renditionID, db: db),
+                  let interaction = try fetchInteraction(rendition.inputID, db: db),
+                  interaction.readyRenditionID == renditionID,
+                  try !attemptsFor(interaction.id, db: db).contains(where: { $0.renditionID == renditionID }),
+                  try activeAttempts(db).isEmpty
+            else { return nil }
+            return try admitManualPlayback(rendition, session: interaction.session, now: now, db: db)
+        }
+    }
+
+    nonisolated private func admitManualPlayback(
+        _ rendition: VoiceRendition, session: VoiceSession, now: Date, db: Database
+    ) throws -> VoicePlaybackAttempt {
+        let pending = try activeAttempts(db)
+        guard pending.count < limits.maxPending,
+              pending.filter({ $0.session == session }).count < limits.maxPendingPerSession else {
+            throw VoiceError.unavailable("The speech queue is full.")
+        }
+        let attempt = try createAttempt(rendition: rendition, kind: .manual, now: now, db: db)
+        try insertEvent(inputID: rendition.inputID, kind: .manualAdmitted, at: now,
+                        renditionID: rendition.id, attemptID: attempt.id, revision: rendition.revision, db: db)
+        try syncInteractionState(rendition.inputID, db: db)
+        return try fetchAttempt(attempt.id, db: db)!
     }
 
     /// Deletes one interaction and all its renditions, attempts, and events.
@@ -806,9 +834,7 @@ public actor VoiceStore {
         // interactions, so a late Stop cannot re-enable automatic speech.
         try db.execute(sql: "UPDATE inputs SET eligible_revision = ? WHERE id = ?",
                        arguments: [rendition.revision, inputID.uuidString])
-        let policy = try String.fetchOne(db, sql: "SELECT value FROM settings WHERE key = 'admissionPolicy'")
-            .flatMap(VoiceAdmissionPolicy.init(rawValue:)) ?? .automatic
-        guard policy == .automatic else {
+        guard try admissionPolicy(db) == .automatic else {
             try syncInteractionState(inputID, db: db)
             return reply("stop_observed_manual_only", state: .awaitingCompletion)
         }

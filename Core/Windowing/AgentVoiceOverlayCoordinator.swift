@@ -105,18 +105,8 @@ final class AgentVoiceOverlayCoordinator {
         }, completionHandler: completion)
     }
 
-    private var readyInteraction: VoiceHistoryRecord? {
-        voice.history.first { record in
-            record.interaction.stopEligibleRevision != nil &&
-            !record.interaction.isSuppressed && !record.interaction.hostClosed &&
-            !record.attempts.contains { $0.renditionID == record.interaction.currentRenditionID } &&
-            !record.renditions.isEmpty
-        }
-    }
-
     private func update() {
-        let ready = readyInteraction
-        let showReady = voice.admissionPolicy == .manualOnly && ready != nil
+        let showReady = voice.readyResponse != nil
         guard voice.isEnabled, !voice.isForegroundBusy, voice.isSpeaking || voice.isGenerating || showReady else {
             cancelHover()
             panel?.orderOut(nil)
@@ -151,11 +141,12 @@ final class AgentVoiceOverlayCoordinator {
     }
 
     private func updateContent() {
-        let ready = readyInteraction
+        let ready = voice.readyResponse
+        let readyRenditionID = ready?.interaction.readyRenditionID
         let readySource = ready.map { "\($0.interaction.session.host) · \($0.interaction.session.sessionID.prefix(8))" }
-        let source = voice.activeSource ?? readySource ?? "Agent Voice"
+        let isReady = readyRenditionID != nil && !voice.isSpeaking && !voice.isGenerating
+        let source = (isReady ? readySource : voice.activeSource) ?? "Agent Voice"
         let status = voice.isSpeaking ? "Speaking" : voice.isGenerating ? "Generating…" : "Response ready"
-        let isReady = voice.admissionPolicy == .manualOnly && ready != nil && !voice.isSpeaking && !voice.isGenerating
         let hostDisplayName = AgentVoiceHostBrand.brand(
             forHostName: source.components(separatedBy: " · ").first ?? source).displayName
         currentCollapsedSize = AgentVoiceOverlayLayout.collapsedSize(
@@ -164,6 +155,7 @@ final class AgentVoiceOverlayCoordinator {
             source: source,
             status: status,
             isReady: isReady,
+            isVoicePreviewActive: voice.previewState.isActive,
             isExpanded: isControlExpanded,
             expand: { [weak self] in
                 self?.cancelHover()
@@ -175,9 +167,8 @@ final class AgentVoiceOverlayCoordinator {
                 else if let id = ready?.id { voice.dismissReadyInteraction(id) }
             },
             play: { [weak voice] in
-                if let id = ready?.interaction.currentRenditionID {
-                    Task { await voice?.playRendition(id) }
-                }
+                guard let readyRenditionID else { return }
+                voice?.playReadyResponse(renditionID: readyRenditionID)
             },
             record: record
         )
@@ -254,6 +245,7 @@ private struct AgentVoiceOverlay: View {
     let source: String
     let status: String
     let isReady: Bool
+    let isVoicePreviewActive: Bool
     let isExpanded: Bool
     let expand: () -> Void
     let stop: () -> Void
@@ -356,6 +348,8 @@ private struct AgentVoiceOverlay: View {
 
                 if isReady {
                     Button("Play", action: play)
+                        .disabled(isVoicePreviewActive)
+                        .help(isVoicePreviewActive ? "Wait for Test speech to finish or stop the test." : "Play the ready response")
                         .accessibilityIdentifier("agent-voice-overlay-play")
                 }
                 Button("Dictate", action: record)

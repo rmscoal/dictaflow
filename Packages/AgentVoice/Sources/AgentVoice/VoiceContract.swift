@@ -181,6 +181,12 @@ public struct VoiceInteractionRecord: Codable, Equatable, Sendable, Identifiable
     public var hostClosed: Bool
     /// Agent speech decision, independent of attempts and host mutation rights.
     public var skipToken: UUID? = nil
+
+    public var readyRenditionID: UUID? {
+        guard !isSuppressed, !hostClosed, skipToken == nil,
+              let stopEligibleRevision, stopEligibleRevision == currentRevision else { return nil }
+        return currentRenditionID
+    }
 }
 
 /// One immutable spoken rendition. A correction adds a new revision; it never

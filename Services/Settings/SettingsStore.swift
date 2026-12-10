@@ -15,6 +15,7 @@ protocol SettingsStoreProtocol: AnyObject {
     var lastUpdateCheckDate: Date? { get }
     var cachedAvailableUpdate: AppRelease? { get }
     var globalShortcut: GlobalShortcutDescriptor { get }
+    var agentResponseShortcut: GlobalShortcutDescriptor? { get }
     var recordingPlaybackBehavior: RecordingPlaybackBehavior { get }
     var soundCuesEnabled: Bool { get }
     var soundCueStyle: SoundCueStyle { get }
@@ -30,6 +31,7 @@ protocol SettingsStoreProtocol: AnyObject {
     func saveAutomaticallyChecksForUpdates(_ isEnabled: Bool)
     func saveUpdateCheck(date: Date, availableUpdate: AppRelease?)
     func saveGlobalShortcut(_ shortcut: GlobalShortcutDescriptor)
+    func saveAgentResponseShortcut(_ shortcut: GlobalShortcutDescriptor?)
     func saveRecordingPlaybackBehavior(_ behavior: RecordingPlaybackBehavior)
     func saveSoundCuesEnabled(_ isEnabled: Bool)
     func saveSoundCueStyle(_ style: SoundCueStyle)
@@ -49,6 +51,7 @@ final class UserDefaultsSettingsStore: SettingsStoreProtocol {
         static let lastUpdateCheckDate = "updates.lastCheckDate"
         static let cachedAvailableUpdate = "updates.cachedAvailableRelease"
         static let globalShortcut = "hotkey.globalShortcut"
+        static let agentResponseShortcut = "hotkey.agentResponseShortcut"
         static let recordingPlaybackBehavior = "audio.recordingPlaybackBehavior"
         static let soundCuesEnabled = "audio.soundCuesEnabled"
         static let soundCueStyle = "audio.soundCueStyle"
@@ -136,14 +139,17 @@ final class UserDefaultsSettingsStore: SettingsStoreProtocol {
     }
 
     var globalShortcut: GlobalShortcutDescriptor {
-        guard
-            let data = defaults.data(forKey: Keys.globalShortcut),
-            let shortcut = try? JSONDecoder().decode(GlobalShortcutDescriptor.self, from: data),
-            shortcut.isValid
-        else {
-            return .toggleDictation
-        }
+        shortcut(forKey: Keys.globalShortcut) ?? .toggleDictation
+    }
 
+    var agentResponseShortcut: GlobalShortcutDescriptor? {
+        shortcut(forKey: Keys.agentResponseShortcut)
+    }
+
+    private func shortcut(forKey key: String) -> GlobalShortcutDescriptor? {
+        guard let data = defaults.data(forKey: key),
+              let shortcut = try? JSONDecoder().decode(GlobalShortcutDescriptor.self, from: data),
+              shortcut.isValid else { return nil }
         return shortcut
     }
 
@@ -224,6 +230,15 @@ final class UserDefaultsSettingsStore: SettingsStoreProtocol {
         }
 
         defaults.set(data, forKey: Keys.globalShortcut)
+    }
+
+    func saveAgentResponseShortcut(_ shortcut: GlobalShortcutDescriptor?) {
+        guard let shortcut else {
+            defaults.removeObject(forKey: Keys.agentResponseShortcut)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(shortcut) else { return }
+        defaults.set(data, forKey: Keys.agentResponseShortcut)
     }
 
     func saveRecordingPlaybackBehavior(_ behavior: RecordingPlaybackBehavior) {

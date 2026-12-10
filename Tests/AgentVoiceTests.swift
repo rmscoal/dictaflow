@@ -983,6 +983,7 @@ final class AgentVoiceTests: XCTestCase {
                 $0.owner === hostingView && $0.options == [.mouseEnteredAndExited, .activeAlways, .inVisibleRect]
             }
         }
+        hostingView.updateTrackingAreas()
         let trackingArea = try XCTUnwrap(hoverAreas().first)
         let edge = NSPoint(x: collapsedFrame.midX, y: collapsedFrame.minY + 1)
         let outside = NSPoint(x: collapsedFrame.midX, y: collapsedFrame.minY - 10)
@@ -1050,7 +1051,8 @@ final class AgentVoiceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let player = VoicePlayerFixture()
         let voice = AgentVoiceCoordinator(defaults: defaults, player: player, supportDirectory: root,
-                                          runtime: VoiceRuntimeFixture(), appIdentity: "df-test-\(UUID().uuidString.prefix(8))")
+                                          runtime: VoiceRuntimeFixture(), appIdentity: "df-test-\(UUID().uuidString.prefix(8))",
+                                          modelDownloader: ReadyVoiceModelFixture())
         var pointer = NSPoint(x: -10_000, y: -10_000)
         let overlay = AgentVoiceOverlayCoordinator(voice: voice, mouseLocation: { pointer }) {}
         defer { voice.shutdown(); defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
@@ -1064,6 +1066,8 @@ final class AgentVoiceTests: XCTestCase {
         let input = try await client.send(.init(session: session, operation: .prompt, attachment: attachment)).inputID
         let response = try await client.send(.init(session: session, operation: .prepare, attachment: attachment,
                                                   inputID: input, text: "Read when ready."))
+        voice.playReadyResponse()
+        XCTAssertNil(voice.readyResponse)
         let stop = try await client.send(.init(session: session, operation: .stop, attachment: attachment, inputID: input))
         XCTAssertEqual(stop.code, "stop_observed_manual_only")
         XCTAssertEqual(player.playCount, 0)
@@ -1077,12 +1081,102 @@ final class AgentVoiceTests: XCTestCase {
         overlay.updateHover()
         try await waitUntil { overlay.isControlExpanded && overlay.controlFrame?.height == 68 }
         XCTAssertEqual(overlay.controlFrame?.width, frame.width)
-        await voice.playRendition(try XCTUnwrap(response.renditionID))
-        try await waitUntil { voice.isSpeaking }
+        let displayedID = try XCTUnwrap(voice.readyResponse?.interaction.readyRenditionID)
+        XCTAssertEqual(displayedID, response.renditionID)
+
+        try await waitUntil { voice.canPreviewVoice }
+        voice.previewVoice()
+        XCTAssertEqual(voice.previewState, .generating)
+        XCTAssertTrue(voice.previewState.isActive)
+        try await waitUntil { voice.previewState == .playing }
+        XCTAssertTrue(voice.previewState.isActive)
         XCTAssertTrue(overlay.isControlVisible)
+        XCTAssertEqual(voice.readyResponse?.interaction.readyRenditionID, displayedID)
+        voice.playReadyResponse()
+        voice.stopVoicePreview()
+        XCTAssertEqual(voice.previewState, .stopping)
+        XCTAssertTrue(voice.previewState.isActive)
+        try await waitUntil { voice.previewState == .idle }
+        XCTAssertFalse(voice.previewState.isActive)
+        XCTAssertTrue(voice.history.flatMap(\.attempts).isEmpty)
+
+        let newerSession = VoiceSession(installationID: UUID(), host: "fixture", sessionID: "newer-ready")
+        let newerAttachment = try await client.send(.init(session: newerSession, operation: .attach)).attachment
+        let newerInput = try await client.send(.init(session: newerSession, operation: .prompt,
+                                                    attachment: newerAttachment)).inputID
+        let newerResponse = try await client.send(.init(session: newerSession, operation: .prepare,
+                                                       attachment: newerAttachment, inputID: newerInput,
+                                                       text: "A newer reply."))
+        let newerID = try XCTUnwrap(newerResponse.renditionID)
+        _ = try await client.send(.init(session: newerSession, operation: .stop,
+                                       attachment: newerAttachment, inputID: newerInput))
+        try await waitUntil { voice.readyResponse?.interaction.readyRenditionID == newerID }
+
+        // The Play action already on screen belongs to the displayed rendition.
+        voice.playReadyResponse(renditionID: displayedID)
+        voice.playReadyResponse()
+        try await waitUntil { voice.isSpeaking }
+        voice.playReadyResponse()
+        XCTAssertTrue(overlay.isControlVisible)
+        XCTAssertEqual(player.playCount, 2)
+        XCTAssertEqual(voice.history.flatMap(\.attempts).map(\.renditionID), [displayedID])
         voice.stopSpeech()
-        try await waitUntil { !voice.isSpeaking && !voice.isGenerating }
+        try await waitUntil {
+            voice.history.flatMap(\.attempts).contains { $0.renditionID == displayedID && $0.state == .cancelled }
+        }
+
+        // The global shortcut selects the currently ready rendition.
+        voice.playReadyResponse()
+        try await waitUntil { voice.isSpeaking }
+        XCTAssertEqual(player.playCount, 3)
+        XCTAssertEqual(voice.history.first?.attempts.map(\.renditionID), [newerID])
+        voice.stopSpeech()
         try await waitUntil { !overlay.isControlVisible }
+        voice.shutdown(); await voice.waitForShutdown()
+    }
+
+    func testReadyPlaybackClearsQueueFullErrorForTheSameRendition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let suite = "DictaFlow.AgentVoiceTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let player = VoicePlayerFixture()
+        var limits = VoiceLimits()
+        limits.maxPending = 1
+        let voice = AgentVoiceCoordinator(defaults: defaults, player: player, supportDirectory: root,
+                                          runtime: VoiceRuntimeFixture(), appIdentity: "df-test-\(UUID().uuidString.prefix(8))",
+                                          limits: limits)
+        defer { voice.shutdown(); defaults.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: root) }
+        voice.setAdmissionPolicy(.manualOnly)
+        try await waitUntil { voice.admissionPolicy == .manualOnly }
+        voice.setEnabled(true)
+        let client = LocalVoiceClient(socketURL: VoicePaths.socketURL(appID: voice.appID))
+
+        let filler = try await prepareDraft(voice: voice, client: client, sessionID: "filler")
+        await voice.playRendition(filler.id)
+        try await waitUntil { voice.isSpeaking }
+        player.finish()
+        try await waitUntil { voice.drafts.first?.state == .completed }
+
+        let session = VoiceSession(installationID: UUID(), host: "fixture", sessionID: "ready-retry")
+        let attachment = try await client.send(.init(session: session, operation: .attach)).attachment
+        let input = try await client.send(.init(session: session, operation: .prompt, attachment: attachment)).inputID
+        let response = try await client.send(.init(session: session, operation: .prepare, attachment: attachment,
+                                                   inputID: input, text: "Ready to retry."))
+        let id = try XCTUnwrap(response.renditionID)
+        _ = try await client.send(.init(session: session, operation: .stop, attachment: attachment, inputID: input))
+        XCTAssertEqual(voice.readyResponse?.interaction.readyRenditionID, id)
+
+        await voice.playRendition(filler.id)
+        try await waitUntil { voice.isSpeaking && player.playCount == 2 }
+        await voice.playRendition(id)
+        XCTAssertEqual(voice.replayError, "The speech queue is full.")
+        player.finish()
+        try await waitUntil { voice.status == "Agent speech finished." }
+        XCTAssertNotNil(voice.replayError)
+
+        voice.playReadyResponse()
+        try await waitUntil { voice.isSpeaking && player.playCount == 3 }
+        XCTAssertNil(voice.replayError)
         voice.shutdown(); await voice.waitForShutdown()
     }
 

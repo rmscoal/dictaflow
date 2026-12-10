@@ -43,6 +43,10 @@ final class MainWindowCoordinator: NSObject, MainWindowRouting, NSWindowDelegate
         appState.mainWindowDidOpen()
     }
 
+    func windowDidResignKey(_ notification: Notification) {
+        appState.cancelAgentResponseShortcutEditing()
+    }
+
     func windowWillClose(_ notification: Notification) {
         appState.mainWindowDidClose()
 

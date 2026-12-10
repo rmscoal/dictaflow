@@ -31,6 +31,10 @@ struct GlobalShortcutDescriptor: Codable, Equatable {
             && (modifierFlags & ~supportedModifierFlags) == 0
     }
 
+    func matchesKeyCombination(of other: GlobalShortcutDescriptor?) -> Bool {
+        keyCode == other?.keyCode && modifierFlags == other?.modifierFlags
+    }
+
     var displayParts: [DisplayPart] {
         var parts: [DisplayPart] = []
 

@@ -56,6 +56,8 @@ struct AgentVoiceConnectionsTab: View {
                     }
                 }
                 .padding(18)
+                EmberDivider()
+                responseShortcutRow
             }
             .padding(.bottom, 18)
             if let error = voice.activeError, error.scope != .models {
@@ -76,6 +78,7 @@ struct AgentVoiceConnectionsTab: View {
                 .font(.system(size: 12)).foregroundStyle(AppTheme.secondaryText)
                 .disclosureGroupStyle(EmberDisclosureGroupStyle())
         }
+        .onDisappear { appState.cancelAgentResponseShortcutEditing() }
         .onChange(of: voice.connectionCommand) { _, _ in
             copiedConfirmation = nil
             setupHost = nil
@@ -89,6 +92,53 @@ struct AgentVoiceConnectionsTab: View {
             }
             refreshStatus()
         }
+    }
+
+    private var responseShortcutRow: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                Text("Play agent response").font(.system(size: 13))
+                Spacer(minLength: 12)
+                if appState.isEditingAgentResponseShortcut {
+                    GlobalShortcutCaptureControl(
+                        onShortcut: appState.handleAgentResponseShortcutCandidate,
+                        onCancel: appState.cancelAgentResponseShortcutEditing
+                    )
+                } else {
+                    Button(action: appState.beginAgentResponseShortcutEditing) {
+                        if let shortcut = appState.agentResponseShortcut {
+                            ShortcutKeycaps(shortcut: shortcut)
+                        } else {
+                            Text("Set Shortcut")
+                        }
+                    }
+                    .buttonStyle(EmberButtonStyle())
+                    .disabled(!appState.canEditAgentResponseShortcut)
+                    .accessibilityLabel("Change agent response shortcut. \(appState.agentResponseShortcut?.displayValue ?? "Unassigned")")
+                }
+            }
+            if appState.isEditingAgentResponseShortcut {
+                HStack(alignment: .top, spacing: 12) {
+                    if let message = appState.agentResponseShortcutEditingMessage {
+                        EmberWarningLabel(message).foregroundStyle(AppTheme.errorText)
+                    } else {
+                        Text("Use Command, Control, Option, or Shift. Escape cancels.")
+                            .foregroundStyle(AppTheme.secondaryText)
+                    }
+                    Spacer(minLength: 0)
+                    if appState.agentResponseShortcut != nil {
+                        Button("Clear", action: appState.clearAgentResponseShortcut)
+                            .buttonStyle(EmberButtonStyle(appearance: .plain))
+                    }
+                    Button("Cancel", role: .cancel, action: appState.cancelAgentResponseShortcutEditing)
+                        .buttonStyle(EmberButtonStyle(appearance: .plain))
+                }
+                .font(.system(size: 11))
+            } else if let error = appState.agentResponseShortcutRegistrationError {
+                EmberWarningLabel(error).font(.system(size: 11)).foregroundStyle(AppTheme.errorText)
+            }
+        }
+        .padding(18)
     }
 
     // MARK: - Host cards
